@@ -1612,20 +1612,12 @@ function startGalaxy(cv) {
   draw();
 }
 
-// ---------- Wizualizacja rdzenia: holograficzny skaner ----------
+// ---------- Wizualizacja rdzenia: soczewka harmoniczna ----------
 
-// UWAGA: uchwyt animacji musi byc OSOBNY dla kazdego rdzenia. Rysujemy dwa
-// (duzy na ekranie spoczynku i maly przy rozmowie), a wspolna zmienna
-// sprawiala, ze drugie wywolanie anulowalo klatke pierwszego i wielki rdzen
-// pozostawal pusty.
-
-// Zamiast kuli plazmy (dawny "reaktor", kojarzacy sie ze zbroja): przejrzysty,
-// obracajacy sie globus z obreczy szerokosci/dlugosci geograficznej, po
-// ktorym bez przerwy przewija sie w gore i w dol pas skanujacy - jak LIDAR
-// albo sonar namierzajacy obiekt. Punkty na powierzchni "zapalaja sie" w
-// chwili, gdy pas je mija, pingi sonaru rozchodza sie z centrum, a radar na
-// krawedzi kreci sie wlasnym rytmem - cos sie dzieje caly czas, nawet gdy
-// Jarvis milczy. W samym centrum celownik namierzania, nie jadro energii.
+// W srodku splot (heksagram w szesciokacie) z punktem skupienia, wokol niego zamknieta fala
+// harmoniczna, ktora faluje z glosem, czastki splywajace spirala do srodka i trzy pierscienie
+// segmentowe krecace sie w przeciwne strony. Na poczatku wypowiedzi z fali wychodzi fala
+// uderzeniowa. Uchwyt animacji jest osobny dla kazdego rdzenia (Jarvis i E.D.I.T.H.).
 
 // "let", nie "const" - celowo, zeby jedna i ta sama funkcja rysujaca
 // (startCoreVisual) mogla obslugiwac wiecej niz jeden "motyw" (Jarvis -
@@ -1659,105 +1651,65 @@ const CORE_THEMES = {
 // modulow) potrzebuje tego motywu do wlasnego wywolania startCoreVisual.
 window.CORE_THEMES = CORE_THEMES;
 
-// Punkty na powierzchni kuli rozlozone rownomiernie spirala Fibonacciego
-// (zadnego zageszczenia przy biegunach) - cele, ktore pas skanujacy po
-// kolei "zapala". Uklad losowany RAZ przy starcie (ziarno rozne dla
-// duzego/malego rdzenia), nie w kazdej klatce.
-function buildScanner(seed) {
-  let s = seed;
+// Uklad rdzenia losowany RAZ przy starcie (ziarno rozne dla Jarvisa i E.D.I.T.H.), nie w kazdej
+// klatce: dlugosci segmentow pierscieni i czastki spiralnego doplywu.
+function buildLens(seed) {
+  let s = seed >>> 0;
   const rnd = () => {
-    // LCG - deterministyczny, zeby dwa rdzenie (duzy/maly) mialy rozne,
-    // ale powtarzalne uklady bez zaleznosci od Math.random w petli klatek.
     s = (s * 1664525 + 1013904223) >>> 0;
     return s / 4294967296;
   };
-  const N = 70;
-  const points = [];
-  const golden = Math.PI * (3 - Math.sqrt(5));
-  for (let i = 0; i < N; i++) {
-    const y = 1 - (i / (N - 1)) * 2;
-    const r = Math.sqrt(Math.max(0, 1 - y * y));
-    const theta = golden * i;
-    points.push({
-      x: Math.cos(theta) * r,
-      y,
-      z: Math.sin(theta) * r,
-      size: 0.009 + rnd() * 0.009,
-      flash: 0,
-    });
+  // Pierscien zewnetrzny: segmenty roznej dlugosci z przerwami, czesc jasniejsza.
+  const segs = [];
+  let a = 0;
+  while (a < Math.PI * 2 - 0.12) {
+    const len = 0.08 + rnd() * 0.42;
+    segs.push({ a0: a, a1: Math.min(Math.PI * 2 - 0.04, a + len), hot: rnd() < 0.22 });
+    a += len + 0.05 + rnd() * 0.12;
   }
-  // Odczyty telemetrii wokol pierscienia - staly uklad katow, zmienna tresc.
-  const READOUTS = 6;
-  const readouts = [];
-  for (let i = 0; i < READOUTS; i++) {
-    readouts.push({ ang: (i / READOUTS) * Math.PI * 2, seed: Math.floor(rnd() * 99999) });
+  // Czastki splywajace spirala do srodka (jak materia do soczewki).
+  const motes = [];
+  for (let i = 0; i < 46; i++) {
+    motes.push({ ang: rnd() * Math.PI * 2, r: 0.16 + rnd() * 0.8, sp: 0.05 + rnd() * 0.07, size: 0.5 + rnd() * 1.1, px: null, py: null });
   }
-  // Satelity namierzania - diamenciki krazace daleko poza globusem, kazdy
-  // wlasnym tempem/kierunkiem - osobna, wolniejsza warstwa ruchu niz
-  // skanowanie, zeby obrotu nie dalo sie "przewidziec" jednym spojrzeniem.
-  const BLIPS = 3;
-  const blips = [];
-  for (let i = 0; i < BLIPS; i++) {
-    blips.push({
-      ang: rnd() * Math.PI * 2,
-      speed: 0.12 + rnd() * 0.18,
-      dir: rnd() < 0.5 ? 1 : -1,
-      r: 1.28 + rnd() * 0.1,
-      phase: rnd() * 10,
-    });
-  }
-  return { points, readouts, blips };
+  return { segs, motes };
 }
 
-// Obraca punkt (x,y,z znormalizowane do promienia 1) wokol osi Y (obrot
-// globusu) i X (stale przechylenie, zeby bieguny nie siedzialy plasko na
-// krawedzi), a potem rzuca na ekran ze slaba perspektywa - punkty blizej
-// "kamery" wypadaja odrobine wieksze.
-function rotateProject(p, spin, tiltX, base, cx, cy) {
-  const ca = Math.cos(spin), sa = Math.sin(spin);
-  const x1 = p.x * ca - p.z * sa;
-  const z1 = p.x * sa + p.z * ca;
-  const ct = Math.cos(tiltX), st = Math.sin(tiltX);
-  const y2 = p.y * ct - z1 * st;
-  const z2 = p.y * st + z1 * ct;
-  const scale = 1 / (1.7 - z2 * 0.55);
-  return { x: cx + x1 * base * scale, y: cy + y2 * base * scale, z: z2, scale };
-}
-
-// Jedna obrecz szerokosci geograficznej na wysokosci "y" (-1..1), na
-// podanym kontekscie (glowny canvas albo bufor blomu) - uzywana zarowno dla
-// statycznego szkieletu globusu, jak i dla samego (ruchliwego, podswietlonego)
-// pasa skanujacego.
-function latitudeRing(ctx, y, spin, tiltX, base, cx, cy, color, lw) {
-  const rad = Math.sqrt(Math.max(0, 1 - y * y));
-  if (rad < 0.02) return;
-  const STEPS = 56;
+// Zamknieta fala harmoniczna wokol srodka: promien zmienia sie jako suma kilku harmonicznych,
+// ktorych amplituda rosnie z glosem. Trzy przesuniete w fazie przebiegi tworza "splot".
+function harmonicRing(ctx, cx, cy, R, amp, t, phase, color, lw) {
+  const STEPS = 120;
   ctx.beginPath();
   for (let i = 0; i <= STEPS; i++) {
-    const a = (i / STEPS) * Math.PI * 2;
-    const p = rotateProject({ x: Math.cos(a) * rad, y, z: Math.sin(a) * rad }, spin, tiltX, base, cx, cy);
-    if (i === 0) ctx.moveTo(p.x, p.y);
-    else ctx.lineTo(p.x, p.y);
+    const th = (i / STEPS) * Math.PI * 2;
+    const k =
+      Math.sin(3 * th + t * 1.3 + phase) * 0.5 +
+      Math.sin(5 * th - t * 0.9 + phase * 1.7) * 0.3 +
+      Math.sin(8 * th + t * 2.1 - phase) * 0.2;
+    const r = R * (1 + amp * k);
+    const x = cx + Math.cos(th) * r;
+    const y = cy + Math.sin(th) * r;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
   }
   ctx.strokeStyle = color;
   ctx.lineWidth = lw;
   ctx.stroke();
 }
 
-// Poludnik (biegun-biegun) w plaszczyznie obroconej o "off" wokol osi Y,
-// zanim doliczy sie globalny obrot calego globusu.
-function meridianRing(ctx, off, spin, tiltX, base, cx, cy, color, lw) {
-  const STEPS = 56;
-  ctx.beginPath();
-  for (let i = 0; i <= STEPS; i++) {
-    const a = (i / STEPS) * Math.PI * 2;
-    const p = rotateProject(
-      { x: Math.sin(a) * Math.cos(off), y: Math.cos(a), z: Math.sin(a) * Math.sin(off) },
-      spin, tiltX, base, cx, cy
-    );
-    if (i === 0) ctx.moveTo(p.x, p.y);
-    else ctx.lineTo(p.x, p.y);
+// Wierzcholki wielokata foremnego (n bokow, promien r, obrot rot).
+function polyPoints(cx, cy, n, r, rot) {
+  const pts = [];
+  for (let i = 0; i < n; i++) {
+    const a = rot + (i / n) * Math.PI * 2 - Math.PI / 2;
+    pts.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]);
   }
+  return pts;
+}
+function strokePoly(ctx, pts, color, lw) {
+  ctx.beginPath();
+  pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+  ctx.closePath();
   ctx.strokeStyle = color;
   ctx.lineWidth = lw;
   ctx.stroke();
@@ -1765,7 +1717,7 @@ function meridianRing(ctx, off, spin, tiltX, base, cx, cy, color, lw) {
 
 // Napis rysujemy litera po literze. ctx.letterSpacing jest nowe i nie
 // wszedzie dziala, a odstep miedzy literami to tu polowa charakteru.
-function drawWordmark(ctx, cx, cy, base, lvl) {
+function drawWordmark(ctx, cx, cy, base, lvl, below = 0.62) {
   const word = WORDMARK_TEXT;
   const size = base * 0.14;
   ctx.font = `600 ${size}px 'JetBrains Mono', 'SF Mono', 'Consolas', monospace`;
@@ -1776,10 +1728,9 @@ function drawWordmark(ctx, cx, cy, base, lvl) {
   const widths = [...word].map((ch) => ctx.measureText(ch).width);
   const total = widths.reduce((a, b) => a + b, 0) + gap * (word.length - 1);
 
-  // Napis siedzi PONIZEJ globusu, nie na nim, z ciemnym obrysem wokol
-  // kazdej litery - tak zostaje czytelny niezaleznie od tego, co akurat
-  // przesuwa sie pod spodem (obreczy, punkty, pas skanujacy).
-  cy = cy + base * 0.62;
+  // Napis siedzi ponizej srodka, z ciemnym obrysem wokol kazdej litery - tak zostaje
+  // czytelny niezaleznie od tego, co przesuwa sie pod spodem.
+  cy = cy + base * below;
 
   ctx.save();
   ctx.lineJoin = 'round';
@@ -1800,26 +1751,17 @@ function drawWordmark(ctx, cx, cy, base, lvl) {
 
 function startCoreVisual(cv, seed = 42, theme = CORE_THEMES.jarvis) {
   const ctx = cv.getContext('2d');
-  const scanner = buildScanner(seed);
+  const lens = buildLens(seed);
   let t = 0;
   let raf = null;
   let prevLvl = 0;
-  // Czas liczony od zegara, nie od liczby klatek - na ekranach 120/144 Hz
-  // (i w oknie Electrona, gdzie rAF bywa jeszcze mniej ograniczone) kazda
-  // klatka to mniej czasu niz na 60 Hz, wiec staly przyrost "na klatke"
-  // kreciłby caly rdzen proporcjonalnie szybciej niz zaprojektowano.
+  // Czas od zegara, nie od liczby klatek - na ekranach 120/144 Hz rdzen nie kreci sie szybciej.
   let lastT = performance.now();
-  // Krotkie "zaklocenie transmisji" co kilka-kilkanascie sekund - obraz
-  // globusu na chwile sie rozjezdza/miga, a ramka HUD (pierscien, celownik,
-  // odczyty) zostaje idealnie stabilna. To ona sprzedaje wrazenie, ze
-  // ogladamy NIESTABILNY sygnal z czegos, a nie animacje, ktora po prostu
-  // sie kreci.
-  let nextGlitch = 2 + Math.random() * 4;
-  let glitchUntil = 0;
+  // Fale uderzeniowe: wypuszczane z fali harmonicznej, gdy glos nagle rosnie (poczatek slowa).
+  const shocks = [];
+  let shockCool = 0;
 
-  // Bufor poza ekranem na "jasna warstwe" (pas skanujacy, zapalone punkty) -
-  // prawdziwy bloom (miekki blask, nie twarda kreska) wymaga rozmycia
-  // Gaussa gotowego obrazu, nie rozmywania sceny w trakcie rysowania.
+  // Bufor "jasnej warstwy" (fala, geometria, czastki) - miekki blask przez rozmycie gotowego obrazu.
   const bloomCv = document.createElement('canvas');
   const bloomCtx = bloomCv.getContext('2d');
 
@@ -1858,107 +1800,198 @@ function startCoreVisual(cv, seed = 42, theme = CORE_THEMES.jarvis) {
     const now = performance.now();
     const dt = Math.min(0.1, (now - lastT) / 1000);
     lastT = now;
-    t += dt * 0.96; // = dawne "0.016 na klatke" przy zalozeniu 60 Hz
-    const spin = t * (0.14 + lvl * 0.08);
-    const tiltX = 0.46;
+    t += dt;
+    const drive = 1 + lvl * 1.6; // wszystko przyspiesza, gdy Jarvis mowi
 
-    // Zaklocenie: globus/pas skanujacy (nie HUD) na chwile "rozjezdza sie"
-    // losowo - gx/gy to srodek UZYWANY TYLKO przez warstwe projekcji,
-    // reszta (pierscien HUD, celownik, odczyty) trzyma sie cx/cy na sztywno.
-    if (t > nextGlitch && t > glitchUntil) {
-      glitchUntil = t + 0.1 + Math.random() * 0.1;
-      nextGlitch = t + 4 + Math.random() * 6;
-    }
-    const glitching = t < glitchUntil;
-    const gx = cx + (glitching ? (Math.random() - 0.5) * base * 0.035 : 0);
-    const gy = cy + (glitching ? (Math.random() - 0.5) * base * 0.02 : 0);
-
-    // 1. Poswiata ogolna - oddycha powoli, mocniej gdy Jarvis mowi.
-    const breathe = 0.5 + Math.sin(t * 0.8) * 0.5;
-    const halo = ctx.createRadialGradient(gx, gy, base * 0.1, gx, gy, base * 1.1);
-    halo.addColorStop(0, SCAN_BLUE(0.07 + lvl * 0.14 + breathe * 0.02));
-    halo.addColorStop(1, 'rgba(51, 224, 255, 0)');
-    ctx.beginPath();
-    ctx.arc(gx, gy, base * 1.1, 0, Math.PI * 2);
+    // 1. Poswiata - oddycha powoli, mocniej przy glosie.
+    const breathe = 0.5 + Math.sin(t * 0.75) * 0.5;
+    const halo = ctx.createRadialGradient(cx, cy, base * 0.05, cx, cy, base * 1.05);
+    halo.addColorStop(0, SCAN_BLUE(0.1 + lvl * 0.16 + breathe * 0.03));
+    halo.addColorStop(0.55, SCAN_BLUE(0.03 + lvl * 0.04));
+    halo.addColorStop(1, SCAN_BLUE(0));
     ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(cx, cy, base * 1.05, 0, Math.PI * 2);
     ctx.fill();
 
-    // 2. Ping sonaru - pierscien co ok. 2.6s rozchodzi sie z centrum i gasnie,
-    // niezalezny od reszty - gwarantuje ruch nawet w calkowitym bezruchu.
-    const pingCycle = 2.6;
-    const pingTau = (t % pingCycle) / pingCycle;
-    ctx.beginPath();
-    ctx.arc(cx, cy, base * (0.12 + pingTau * 0.95), 0, Math.PI * 2);
-    ctx.strokeStyle = SCAN_BLUE((1 - pingTau) * 0.3);
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
+    // 2. Pierscien zewnetrzny z segmentow - powoli w prawo; jasne segmenty pulsuja.
+    const rot1 = t * 0.11 * drive;
+    lens.segs.forEach((sg, i) => {
+      ctx.beginPath();
+      ctx.arc(cx, cy, base * 0.97, sg.a0 + rot1, sg.a1 + rot1);
+      const pulse = sg.hot ? 0.45 + 0.35 * Math.sin(t * 2.4 + i) : 0.2;
+      ctx.strokeStyle = sg.hot ? SCAN_ICE(pulse) : SCAN_BLUE(pulse);
+      ctx.lineWidth = sg.hot ? 2.2 : 1.4;
+      ctx.stroke();
+    });
+    // Cztery stale znaczniki kierunkow - nieruchoma rama, wzgledem ktorej widac obrot.
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2;
+      const r0 = base * 1.005;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+      ctx.lineTo(cx + Math.cos(a - 0.025) * (r0 + base * 0.04), cy + Math.sin(a - 0.025) * (r0 + base * 0.04));
+      ctx.lineTo(cx + Math.cos(a + 0.025) * (r0 + base * 0.04), cy + Math.sin(a + 0.025) * (r0 + base * 0.04));
+      ctx.closePath();
+      ctx.fillStyle = SCAN_ICE(0.5);
+      ctx.fill();
+    }
 
-    // 3. Szkielet globusu - rownoleznikowe obreczy + dwa poludniki + os
-    // biegunowa. Przezroczyste na wylot (to hologram, nie pelna kula), wiec
-    // nie trzeba usuwac "tylnej" polowki. Lekko migoce podczas zaklocenia.
-    ctx.globalAlpha = glitching ? 0.55 + Math.random() * 0.45 : 1;
-    [-0.6, -0.3, 0.3, 0.6].forEach((y) => latitudeRing(ctx, y, spin, tiltX, base, gx, gy, SCAN_BLUE(0.12), 1));
-    latitudeRing(ctx, 0, spin, tiltX, base, gx, gy, SCAN_BLUE(0.22), 1.2);
-    meridianRing(ctx, 0, spin, tiltX, base, gx, gy, SCAN_BLUE(0.1), 1);
-    meridianRing(ctx, Math.PI / 2, spin, tiltX, base, gx, gy, SCAN_BLUE(0.1), 1);
-    const north = rotateProject({ x: 0, y: 1, z: 0 }, spin, tiltX, base, gx, gy);
-    const south = rotateProject({ x: 0, y: -1, z: 0 }, spin, tiltX, base, gx, gy);
+    // 3. Pierscien sredni - gesta przerywana linia w lewo, z trzema "zamkami" (nawiasami).
+    const rot2 = -t * 0.19 * drive;
+    ctx.save();
+    ctx.setLineDash([base * 0.012, base * 0.022]);
     ctx.beginPath();
-    ctx.moveTo(north.x, north.y);
-    ctx.lineTo(south.x, south.y);
-    ctx.strokeStyle = SCAN_BLUE(0.1);
+    ctx.arc(cx, cy, base * 0.88, 0, Math.PI * 2);
+    ctx.strokeStyle = SCAN_BLUE(0.22);
     ctx.lineWidth = 1;
     ctx.stroke();
-    ctx.globalAlpha = 1;
+    ctx.restore();
+    for (let i = 0; i < 3; i++) {
+      const a = rot2 + (i * Math.PI * 2) / 3;
+      ctx.beginPath();
+      ctx.arc(cx, cy, base * 0.88, a - 0.16, a + 0.16);
+      ctx.strokeStyle = SCAN_ICE(0.55);
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      for (const e of [-0.16, 0.16]) {
+        const ea = a + e;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(ea) * base * 0.85, cy + Math.sin(ea) * base * 0.85);
+        ctx.lineTo(cx + Math.cos(ea) * base * 0.91, cy + Math.sin(ea) * base * 0.91);
+        ctx.strokeStyle = SCAN_ICE(0.45);
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+    }
 
-    // --- Od tego miejsca rysujemy na BUFORZE (bloomCtx), nie na glownym
-    // canvasie - pas skanujacy i punkty, ktore ma zapalac, dostaja
-    // prawdziwy, miekki blask z addytywnym mieszaniem 'lighter'.
+    // 4. Pierscien wewnetrzny - trzy dlugie luki w prawo, szybciej, z jasnymi koncowkami.
+    const rot3 = t * 0.34 * drive;
+    for (let i = 0; i < 3; i++) {
+      const a0 = rot3 + (i * Math.PI * 2) / 3;
+      const a1 = a0 + 1.25;
+      ctx.beginPath();
+      ctx.arc(cx, cy, base * 0.76, a0, a1);
+      ctx.strokeStyle = SCAN_BLUE(0.3);
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(a1) * base * 0.76, cy + Math.sin(a1) * base * 0.76, base * 0.012, 0, Math.PI * 2);
+      ctx.fillStyle = SCAN_WHITE(0.7);
+      ctx.fill();
+    }
+
+    // --- Jasna warstwa (bufor z blaskiem, mieszanie addytywne).
     bloomCtx.save();
     bloomCtx.globalCompositeOperation = 'lighter';
 
-    // 4. Pas skanujacy - przesuwa sie w gore i w dol sinusoidalnie,
-    // przyspiesza, gdy Jarvis mowi. To on "skanuje" powierzchnie. Dwa
-    // cienkie duchy-echa za nim (wczesniejsze pozycje) daja wrazenie ruchu
-    // nawet na nieruchomym zrzucie ekranu.
-    const scanSpeed = 0.5 + lvl * 0.5;
-    const scanY = Math.sin(t * scanSpeed) * 0.92;
-    [0.18, 0.1].forEach((dt, i) => {
-      const ghostY = Math.sin((t - dt) * scanSpeed) * 0.92;
-      latitudeRing(bloomCtx, ghostY, spin, tiltX, base, gx, gy, SCAN_ICE(0.12 - i * 0.04), 1.4);
-    });
-    latitudeRing(bloomCtx, scanY, spin, tiltX, base, gx, gy, SCAN_ICE(0.65 + lvl * 0.3), 2.4);
-
-    // 5. Punkty na powierzchni - "zapalaja sie" na krotko, gdy pas skanujacy
-    // je mija (bez listy "zywych" iskier - stan trzymany wprost na kazdym
-    // punkcie, zanikajacy wykladniczo miedzy przejsciami pasa). Lekko
-    // "oddychaja" (wysuwaja sie) z poziomem glosu.
-    scanner.points.forEach((pt) => {
-      const near = Math.max(0, 1 - Math.abs(pt.y - scanY) / 0.09);
-      pt.flash = Math.max(pt.flash * 0.9, near);
-      const bulge = 1 + lvl * 0.06;
-      const p = rotateProject({ x: pt.x * bulge, y: pt.y * bulge, z: pt.z * bulge }, spin, tiltX, base, gx, gy);
-      const r = Math.max(0.5, base * pt.size * (0.7 + pt.flash * 1.6) * p.scale);
+    // 5. Czastki splywajace spirala do srodka; przy glosie plyna szybciej. Kazda z krotkim smugiem.
+    lens.motes.forEach((m) => {
+      const r = m.r;
+      m.r -= m.sp * dt * drive * 0.9;
+      m.ang += (m.sp * dt * drive * 1.4) / Math.max(0.18, r);
+      if (m.r < 0.16) {
+        m.r = 0.92 + Math.random() * 0.06;
+        m.ang = Math.random() * Math.PI * 2;
+        m.px = null;
+      }
+      const x = cx + Math.cos(m.ang) * m.r * base;
+      const y = cy + Math.sin(m.ang) * m.r * base;
+      // Widoczne glownie w polowie drogi: rodza sie przy krawedzi, gasna wchlaniane przez srodek.
+      const vis = Math.sin(Math.min(1, Math.max(0, (0.95 - m.r) / 0.79)) * Math.PI);
+      const alpha = vis * (0.5 + lvl * 0.4);
+      if (m.px !== null && alpha > 0.02) {
+        bloomCtx.beginPath();
+        bloomCtx.moveTo(m.px, m.py);
+        bloomCtx.lineTo(x, y);
+        bloomCtx.strokeStyle = SCAN_BLUE(alpha * 0.6);
+        bloomCtx.lineWidth = m.size;
+        bloomCtx.stroke();
+      }
       bloomCtx.beginPath();
-      bloomCtx.arc(p.x, p.y, r, 0, Math.PI * 2);
-      bloomCtx.fillStyle = pt.flash > 0.08 ? SCAN_WHITE(0.25 + pt.flash * 0.75) : SCAN_BLUE(0.1 + lvl * 0.12);
+      bloomCtx.arc(x, y, m.size * (0.8 + lvl), 0, Math.PI * 2);
+      bloomCtx.fillStyle = SCAN_ICE(alpha);
+      bloomCtx.fill();
+      m.px = x;
+      m.py = y;
+    });
+
+    // 6. Fala harmoniczna - trzy przeplecione przebiegi; amplituda rosnie z glosem.
+    const R = base * 0.5;
+    const amp = 0.045 + lvl * 0.16 + breathe * 0.015;
+    harmonicRing(bloomCtx, cx, cy, R, amp, t * drive, 0, SCAN_ICE(0.75 + lvl * 0.25), 1.8);
+    harmonicRing(bloomCtx, cx, cy, R, amp * 0.8, t * drive, 2.1, SCAN_BLUE(0.55), 1.2);
+    harmonicRing(bloomCtx, cx, cy, R, amp * 0.6, t * drive, 4.2, SCAN_WHITE(0.3 + lvl * 0.3), 1);
+
+    // 7. Fale uderzeniowe przy nagłym wzroscie glosu.
+    shockCool -= dt;
+    if (rise > 0.06 && shockCool <= 0) {
+      shocks.push({ r: R / base, a: Math.min(1, 0.5 + rise * 4) });
+      shockCool = 0.35;
+    }
+    for (let i = shocks.length - 1; i >= 0; i--) {
+      const sh = shocks[i];
+      sh.r += dt * 0.9;
+      sh.a -= dt * 1.1;
+      if (sh.a <= 0 || sh.r > 1.1) {
+        shocks.splice(i, 1);
+        continue;
+      }
+      bloomCtx.beginPath();
+      bloomCtx.arc(cx, cy, sh.r * base, 0, Math.PI * 2);
+      bloomCtx.strokeStyle = SCAN_ICE(sh.a * 0.6);
+      bloomCtx.lineWidth = 1.6;
+      bloomCtx.stroke();
+    }
+
+    // 8. Splot w srodku: heksagram (dwa trojkaty w przeciwnych kierunkach) w szesciokacie,
+    // wierzcholki polaczone nicmi. Rozszerza sie z glosem.
+    const swell = 1 + lvl * 0.22 + breathe * 0.03;
+    const triR = base * 0.27 * swell;
+    const triA = polyPoints(cx, cy, 3, triR, t * 0.28 * drive);
+    const triB = polyPoints(cx, cy, 3, triR, -t * 0.28 * drive + Math.PI);
+    const hex = polyPoints(cx, cy, 6, base * 0.19 * swell, t * 0.12);
+    strokePoly(bloomCtx, triA, SCAN_ICE(0.6), 1.4);
+    strokePoly(bloomCtx, triB, SCAN_BLUE(0.55), 1.4);
+    strokePoly(bloomCtx, hex, SCAN_ICE(0.35), 1);
+    hex.forEach(([hx, hy], i) => {
+      const [tx, ty] = (i % 2 ? triB : triA)[Math.floor(i / 2)];
+      bloomCtx.beginPath();
+      bloomCtx.moveTo(hx, hy);
+      bloomCtx.lineTo(tx, ty);
+      bloomCtx.strokeStyle = SCAN_BLUE(0.18 + lvl * 0.2);
+      bloomCtx.lineWidth = 0.8;
+      bloomCtx.stroke();
+    });
+    [...triA, ...triB].forEach(([x, y]) => {
+      bloomCtx.beginPath();
+      bloomCtx.arc(x, y, base * 0.011, 0, Math.PI * 2);
+      bloomCtx.fillStyle = SCAN_WHITE(0.75);
       bloomCtx.fill();
     });
 
+    // 9. Punkt skupienia w samym srodku + rozblysk na poczatku wypowiedzi.
+    const flare = Math.min(1, rise * 7);
+    const dotR = base * (0.03 + lvl * 0.03);
+    const dot = bloomCtx.createRadialGradient(cx, cy, 0, cx, cy, dotR * (2.5 + flare * 3));
+    dot.addColorStop(0, SCAN_WHITE(0.9));
+    dot.addColorStop(0.3, SCAN_ICE(0.5 + flare * 0.4));
+    dot.addColorStop(1, SCAN_BLUE(0));
+    bloomCtx.fillStyle = dot;
+    bloomCtx.beginPath();
+    bloomCtx.arc(cx, cy, dotR * (2.5 + flare * 3), 0, Math.PI * 2);
+    bloomCtx.fill();
+
     bloomCtx.restore();
 
-    // --- Bloom: naklejamy bufor na glowny canvas kilka razy z rosnacym
-    // rozmyciem Gaussa i malejaca sila, plus ostry przebieg na wierzchu,
-    // zeby struktura nie zgubila sie w samym rozmyciu. Kompozycje robimy w
-    // ukladzie surowych pikseli (transform=identity), bo bloomCv juz
-    // zawiera gotowy obraz w rozdzielczosci urzadzenia.
+    // Bloom: bufor naklejany kilka razy z rosnacym rozmyciem plus ostry przebieg na wierzchu.
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalCompositeOperation = 'lighter';
     [
-      { blur: 1.5, alpha: 0.9 },
-      { blur: 6, alpha: 0.5 },
-      { blur: 14, alpha: 0.3 },
+      { blur: 2, alpha: 0.85 },
+      { blur: 7, alpha: 0.5 },
+      { blur: 16, alpha: 0.32 },
     ].forEach((pass) => {
       ctx.filter = `blur(${pass.blur * dpr}px)`;
       ctx.globalAlpha = pass.alpha;
@@ -1967,119 +2000,10 @@ function startCoreVisual(cv, seed = 42, theme = CORE_THEMES.jarvis) {
     ctx.filter = 'none';
     ctx.globalAlpha = 1;
     ctx.drawImage(bloomCv, 0, 0);
-
-    // Chromatyczny poblask - ten sam material nalozony z malym przesunieciem
-    // i przebarwieniem w obie strony. Nie jest to prawdziwy rozdzial
-    // kanalow RGB, ale na oko czyta sie jak "hologram", zwlaszcza gdy
-    // przesuniecie chwilowo rosnie podczas zaklocenia.
-    const fringe = (1 + (glitching ? 2.4 : 0)) * dpr;
-    ctx.globalAlpha = glitching ? 0.32 : 0.12;
-    ctx.filter = `blur(${1.5 * dpr}px) hue-rotate(-45deg) saturate(2)`;
-    ctx.drawImage(bloomCv, -fringe, 0);
-    ctx.filter = `blur(${1.5 * dpr}px) hue-rotate(45deg) saturate(2)`;
-    ctx.drawImage(bloomCv, fringe, 0);
-    ctx.filter = 'none';
-    ctx.globalAlpha = 1;
     ctx.restore();
 
-    // 6. Pierscien HUD z podzialka na samej krawedzi.
-    const ticks = 90;
-    for (let i = 0; i < ticks; i++) {
-      const ang = (i / ticks) * Math.PI * 2 - spin * 0.6;
-      const major = i % 6 === 0;
-      const len = major ? base * 0.045 : base * 0.02;
-      const r0 = base * 1.03 - len;
-      ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(ang) * r0, cy + Math.sin(ang) * r0);
-      ctx.lineTo(cx + Math.cos(ang) * (r0 + len), cy + Math.sin(ang) * (r0 + len));
-      ctx.strokeStyle = SCAN_BLUE(major ? 0.4 : 0.14);
-      ctx.lineWidth = major ? 1.3 : 0.8;
-      ctx.stroke();
-    }
-
-    // 7. Luk radaru na krawedzi pierscienia HUD - wlasny, szybszy obrot z
-    // gasnacym ogonem, niezalezny od pasa skanujacego na globusie, zeby
-    // zawsze bylo widac jakis ruch, nawet gdy pas jest akurat przy biegunie.
-    const sweepAng = t * 1.1;
-    for (let i = 0; i < 10; i++) {
-      const a0 = sweepAng - i * 0.05;
-      ctx.beginPath();
-      ctx.arc(cx, cy, base * 1.03, a0, a0 + 0.045);
-      ctx.strokeStyle = SCAN_ICE((1 - i / 10) * 0.5);
-      ctx.lineWidth = 2;
-      ctx.stroke();
-    }
-
-    // 8. Satelity namierzania - diamenciki krazace daleko poza pierscieniem
-    // HUD, wlasnym, wolniejszym tempem niz globus - kolejna warstwa ruchu,
-    // ktora nie daje sie "przewidziec" jednym spojrzeniem na ekran.
-    scanner.blips.forEach((b) => {
-      const ang = b.ang + t * b.speed * b.dir;
-      const bx = cx + Math.cos(ang) * base * b.r;
-      const by = cy + Math.sin(ang) * base * b.r;
-      const pulse = 0.5 + 0.5 * Math.sin(t * 2.2 + b.phase);
-      ctx.save();
-      ctx.translate(bx, by);
-      ctx.rotate(ang + Math.PI / 4);
-      const s = base * 0.014 * (0.8 + pulse * 0.4);
-      ctx.beginPath();
-      ctx.rect(-s, -s, s * 2, s * 2);
-      ctx.strokeStyle = SCAN_ICE(0.25 + pulse * 0.4);
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      ctx.restore();
-    });
-
-    // 9. Tęczówka celownika - zamiast prostego krzyza: ostrza jak przeslona
-    // aparatu, ktore delikatnie "oddychaja" i rozwieraja sie z poziomem
-    // glosu, plus jasny rozblysk w samym srodku przy nagłym skoku glosu
-    // (poczatek wypowiedzi) - nie stale jarzace sie jadro energii.
-    const openness = 0.5 + Math.sin(t * 0.7) * 0.18 + lvl * 0.35;
-    const bladeR = base * (0.075 + openness * 0.045);
-    const blades = 6;
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(spin * 0.25);
-    ctx.lineWidth = 1.6;
-    ctx.strokeStyle = SCAN_ICE(0.55 + lvl * 0.3);
-    for (let i = 0; i < blades; i++) {
-      const a0 = (i / blades) * Math.PI * 2;
-      ctx.beginPath();
-      ctx.arc(0, 0, bladeR, a0, a0 + ((Math.PI * 2) / blades) * 0.58);
-      ctx.stroke();
-    }
-    ctx.beginPath();
-    ctx.arc(0, 0, bladeR * 0.5, 0, Math.PI * 2);
-    ctx.strokeStyle = SCAN_BLUE(0.5 + lvl * 0.3);
-    ctx.stroke();
-    const flare = Math.min(1, rise * 7);
-    if (flare > 0.03) {
-      const burst = ctx.createRadialGradient(0, 0, 0, 0, 0, bladeR * (1.4 + flare * 1.2));
-      burst.addColorStop(0, SCAN_WHITE(0.8 * flare));
-      burst.addColorStop(1, 'rgba(255, 255, 255, 0)');
-      ctx.beginPath();
-      ctx.arc(0, 0, bladeR * (1.4 + flare * 1.2), 0, Math.PI * 2);
-      ctx.fillStyle = burst;
-      ctx.fill();
-    }
-    ctx.restore();
-
-    // 10. Odczyty telemetrii plywajace wokol pierscienia - wartosc zmienia
-    // sie co kawalek, zeby zawsze cos "migalo" nawet w bezruchu.
-    ctx.font = `${Math.max(7, base * 0.032)}px 'JetBrains Mono', monospace`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    scanner.readouts.forEach((rd) => {
-      const ang = rd.ang + spin * 0.15;
-      const rx = cx + Math.cos(ang) * base * 1.18;
-      const ry = cy + Math.sin(ang) * base * 1.18;
-      const tick = Math.floor(t * 2 + rd.seed) % 4096;
-      ctx.fillStyle = SCAN_BLUE(0.3);
-      ctx.fillText(tick.toString(16).padStart(3, '0').toUpperCase(), rx, ry);
-    });
-
-    // 11. Napis - zwykle mieszanie, zeby zostal czytelny.
-    drawWordmark(ctx, cx, cy, base, lvl);
+    // 10. Napis pod splotem.
+    drawWordmark(ctx, cx, cy, base, lvl, 0.68);
 
     store.audioLevel *= 0.92;
     raf = requestAnimationFrame(draw);
