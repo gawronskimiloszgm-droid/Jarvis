@@ -8,7 +8,7 @@ import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import { requireOwner } from '../core/auth.js';
 import { withModel } from '../core/geminiChain.js';
 import * as memory from '../memory/memory.js';
-import { searchWeb, fetchPage } from '../connect/websearch.js';
+import { searchWeb, fetchPage, searchImages } from '../connect/websearch.js';
 import { imagesFromBing, isStockPhoto } from './studio.js';
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
@@ -143,7 +143,9 @@ const STOP = new Set(['jak', 'dla', 'czy', 'oraz', 'sie', 'jest', 'sa', 'the', '
  * bez slow pomocniczych i lat. Krotkie skroty (ASG, VR) zostaja w calosci i lapia sie jako osobne slowa.
  */
 export function topicKeys(t, extra = []) {
-  const words = [...fold(t).split(/[^a-z0-9]+/), ...extra.flatMap((e) => fold(e).split(/[^a-z0-9]+/))];
+  // "Flex01" -> "flex" i "01": modele pisze sie roznie (SA-F01 Flex, Flex 01).
+  const split = (v) => fold(v).split(/[^a-z0-9]+/).flatMap((w) => w.split(/(?<=[a-z])(?=\d)|(?<=\d)(?=[a-z])/));
+  const words = [...split(t), ...extra.flatMap(split)];
   const keys = new Set();
   for (const w of words) {
     if (!w || STOP.has(w) || /^\d+$/.test(w)) continue;
@@ -151,7 +153,7 @@ export function topicKeys(t, extra = []) {
       if (w.length >= 2) keys.add(w);
       continue;
     }
-    keys.add(w.slice(0, Math.min(5, w.length - 1)));
+    keys.add(w.length === 4 ? w : w.slice(0, Math.min(5, w.length - 1))); // 4 litery w calosci, ale jako poczatek slowa (arms, flex)
   }
   return [...keys];
 }
@@ -164,6 +166,13 @@ export function keyHits(text, keys) {
 export const isRelevant = (text, keys, need = Math.max(1, Math.ceil(keys.length * 0.6))) => keys.length === 0 || keyHits(text, keys) >= need;
 
 async function images(query) {
+  // Tavily: zdjecia ze stron znalezionych na to zapytanie, wiec na temat (bez opisu, stad "pewne").
+  const fromSearch = (await searchImages(query, 4)).filter((i) => !isStockPhoto(i.url) && !/logo|icon|favicon/i.test(i.url)).map((i) => ({ ...i, sure: true }));
+  if (fromSearch.length >= 3) return fromSearch;
+  return [...fromSearch, ...(await bingImages(query))];
+}
+
+async function bingImages(query) {
   try {
     const r = await fetch(`https://www.bing.com/images/async?q=${encodeURIComponent(query)}&first=0&count=30&mmasync=1`, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36', 'Accept-Language': 'pl-PL,pl,en' }, signal: AbortSignal.timeout(6000) });
     if (!r.ok) return [];
@@ -214,7 +223,7 @@ export async function research(topic, { onStep = () => {}, onPartial = () => {},
     for (let i = 0; i < 8; i++) {
       for (const l of lists) {
         const r = l[i];
-        if (r?.url && !byUrl.has(r.url) && (r.engine === 'google' || isRelevant(`${r.title} ${r.snippet} ${r.url}`, keys, need))) byUrl.set(r.url, r);
+        if (r?.url && !byUrl.has(r.url) && isRelevant(`${r.title} ${r.snippet} ${r.url}`, keys, need)) byUrl.set(r.url, r);
       }
     }
   };
@@ -250,7 +259,7 @@ export async function research(topic, { onStep = () => {}, onPartial = () => {},
     .map((r, i) => {
       const pg = pages[i] || NONE;
       const own = pg.text && pg.text.length > 300;
-      return { title: str(r.engine === 'google' && pg.title ? pg.title : r.title, 140), url: r.url, text: own ? pg.text : str(r.snippet, 400), image: own ? pg.image : '' };
+      return { title: str(r.title || pg.title, 140), url: r.url, text: own ? pg.text : str(r.snippet, 400), image: own ? pg.image : '' };
     })
     .filter((s) => s.text.length > 60 && isRelevant(`${s.title} ${s.text}`, keys, need));
   if (!sources.length) throw new Error(`Przeczytane strony nie dotyczyły tematu „${t}” (przeczytane: ${pages.filter((x) => x?.text).length} z ${found.length}). Spróbuj nazwać temat inaczej.`);
@@ -312,7 +321,11 @@ export async function research(topic, { onStep = () => {}, onPartial = () => {},
   // Tylko zdjecia, ktorych opis pasuje do tematu (jak przy stronach).
   imgsP = imgsP
     .catch(() => [])
-    .then((x) => [...pageImgs, ...x.filter((im, i) => isRelevant(`${im.title} ${im.url}`, keys, need) && x.findIndex((o) => o.title === im.title) === i)].slice(0, 4));
+    .then((x) => {
+      const ok = x.filter((im, i) => !im.sure && isRelevant(`${im.title} ${im.url}`, keys, need) && x.findIndex((o) => o.title === im.title) === i);
+      const all = [...x.filter((im) => im.sure), ...pageImgs, ...ok];
+      return all.filter((im, i) => all.findIndex((o) => o.url === im.url) === i).slice(0, 4);
+    });
   imgsP.then((x) => (imgs = x));
   await Promise.race([dataP.then(partial), textP.then(partial)]);
   await Promise.all([dataP, textP]);

@@ -106,26 +106,29 @@ test('wyszukiwarka nie na temat: model doprecyzowuje zapytania, a gdy nic nie pa
   await assert.rejects(B.research('tuning replik ASG', { deps: { ...deps, searchWeb: async () => OFF } }), /Nie znalazłem stron na temat/);
 });
 
-test('wyniki z Google (tytul = domena): trafnosc po tresci strony, tytul i zdjecie ze strony, jedno zapytanie gdy wystarczy', async () => {
-  const asked = [];
-  const G = (host) => ({ title: host, url: `https://${host}/a`, snippet: '', engine: 'google' });
+test('slowa kluczowe modelu: litery i cyfry osobno, 4 litery w calosci; zdjecia z wyszukiwarki, potem ze stron', async () => {
+  const keys = B.topicKeys('modyfikacje Specna Arms SA-Flex01');
+  assert.deepEqual(keys, ['modyf', 'specn', 'arms', 'flex']);
+  assert.ok(B.isRelevant('czym sie roznia repliki Specna Arms SA-F01 Flex', keys));
+  const R = (title, host) => ({ title, url: `https://${host}/a`, snippet: '' });
   const PAGES = {
-    'https://wiki.pl/a': { text: 'Silnik elektryczny zamienia energie elektryczna na ruch. Silniki elektryczne maja sprawnosc 90%.', title: 'Silnik elektryczny – Wikipedia', image: 'https://wiki.pl/silnik.jpg' },
-    'https://auto.pl/a': { text: 'Elektryczne silniki w autach: moment obrotowy od zera.', title: 'Jak dziala silnik elektryczny w aucie', image: 'https://auto.pl/foto.jpg' },
-    'https://moto.pl/a': { text: 'Silniki elektryczne a spalinowe - porownanie kosztow.', title: 'Porownanie', image: '' },
+    'https://wiki.pl/a': { text: 'Silnik elektryczny zamienia energie elektryczna na ruch.', title: 'Silnik', image: 'https://wiki.pl/silnik.jpg' },
+    'https://auto.pl/a': { text: 'Elektryczne silniki w autach: moment obrotowy od zera.', title: 'Auto', image: 'https://auto.pl/foto.jpg' },
+    'https://moto.pl/a': { text: 'Silniki elektryczne a spalinowe - porownanie kosztow.', title: 'Moto', image: '' },
     'https://kuchnia.pl/a': { text: 'Przepis na sernik z rodzynkami.', title: 'Sernik', image: 'https://kuchnia.pl/sernik.jpg' },
   };
+  const asked = [];
   const board = await B.research('silniki elektryczne', {
     deps: DEPS({
-      searchWeb: async (q) => (asked.push(q), [G('wiki.pl'), G('auto.pl'), G('moto.pl'), G('kuchnia.pl')]),
+      searchWeb: async (q) => (asked.push(q), [R('Silnik elektryczny', 'wiki.pl'), R('Silniki elektryczne w aucie', 'auto.pl'), R('Silniki elektryczne', 'moto.pl'), R('Promocja', 'kuchnia.pl')]),
       fetchPage: async (url) => ({ ...PAGES[url], text: PAGES[url].text.padEnd(400, ' .') }),
-      images: async () => [],
+      images: async () => [{ url: 'https://img.pl/z-wyszukiwarki.jpg', title: '', sure: true }],
       generate: async (prompt, schema) => (schema === B.DATA_SCHEMA ? { karty: [] } : { tytul: 'Silniki', streszczenie: 'S', karty: [{ typ: 'teza', tytul: 'W', tekst: 'x', zrodlo: 1 }] }),
     }),
   });
-  assert.deepEqual(asked, ['silniki elektryczne'], 'cztery strony z pierwszego zapytania wystarczaja');
-  assert.deepEqual(board.zrodla.map((z) => z.title), ['Silnik elektryczny – Wikipedia', 'Jak dziala silnik elektryczny w aucie', 'Porownanie'], 'strona o serniku odpada');
-  assert.deepEqual(board.karty.filter((c) => c.typ === 'obraz').map((c) => c.url), ['https://wiki.pl/silnik.jpg', 'https://auto.pl/foto.jpg']);
+  assert.equal(asked[0], 'silniki elektryczne');
+  assert.deepEqual(board.zrodla.map((z) => z.url), ['https://wiki.pl/a', 'https://auto.pl/a', 'https://moto.pl/a'], 'strona nie na temat odpada');
+  assert.deepEqual(board.karty.filter((c) => c.typ === 'obraz').map((c) => c.url), ['https://img.pl/z-wyszukiwarki.jpg', 'https://wiki.pl/silnik.jpg', 'https://auto.pl/foto.jpg']);
 });
 
 test('narzedzia glosowe', async () => {

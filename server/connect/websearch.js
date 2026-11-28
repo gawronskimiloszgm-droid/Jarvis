@@ -56,14 +56,14 @@ export function parseResults(engine, html, limit) {
   return out;
 }
 
-// DuckDuckGo bywa zablokowany (strona "anomaly" zamiast wynikow), a Bing pytany bez przegladarki
-// potrafi oddac wyniki zupelnie innego zapytania (chinskie fora na "repliki ASG"). Kolejno: DuckDuckGo
-// HTML i lite, Google przez Gemini (oficjalnie, ten sam klucz), a Bing na koncu i tylko wtedy, gdy
-// wyniki naprawde zawieraja slowa zapytania.
+// Tavily (wyszukiwarka dla asystentow AI) dziala oficjalnie takze bez klucza (z limitem), a z kluczem
+// TAVILY_API_KEY daje 1000 zapytan miesiecznie za darmo. DuckDuckGo bywa zablokowany (strona "anomaly"),
+// a Bing pytany bez przegladarki potrafi oddac wyniki zupelnie innego zapytania, wiec jest ostatni i tylko
+// wtedy, gdy wyniki naprawde zawieraja slowa zapytania. (Google przez Gemini 3 nie jest w darmowym planie.)
 const ENGINES = [
+  ['tavily', null],
   ['ddg', (q) => `https://html.duckduckgo.com/html/?q=${q}`],
   ['ddg-lite', (q) => `https://lite.duckduckgo.com/lite/?q=${q}`],
-  ['google', null],
   ['bing', (q) => `https://www.bing.com/search?q=${q}&setlang=pl`],
 ];
 
@@ -79,59 +79,52 @@ export function resultsMatch(query, results) {
   return results.filter(hit).length * 2 >= results.length;
 }
 
-// ---------- Google przez Gemini (narzedzie googleSearch) ----------
-let genai = null;
-let googleImpl = null;
-/** Do testow: podmiana wyszukiwania Google. */
-export const _setGoogle = (fn) => {
-  googleImpl = fn;
+// ---------- Tavily ----------
+const TAVILY_URL = process.env.TAVILY_URL || 'https://api.tavily.com/search';
+const tavilyCache = new Map(); // zapytanie -> { at, results, images }; oszczedza limit
+let tavilyPause = 0; // po odmowie (limit) chwila przerwy zamiast pytania przy kazdym wyszukiwaniu
+export const _resetTavily = () => {
+  tavilyCache.clear();
+  tavilyPause = 0;
 };
-const googleCache = new Map(); // zapytanie -> { at, results }; oszczedza dzienny limit
-// Link Google prowadzi przez przekierowanie; na liscie zrodel lepszy prawdziwy adres.
-async function unredirect(uri) {
-  if (!/grounding-api-redirect/.test(uri)) return uri;
-  try {
-    const r = await fetch(uri, { redirect: 'manual', signal: AbortSignal.timeout(4000) });
-    return r.headers.get('location') || uri;
-  } catch {
-    return uri;
-  }
+const tavilyLive = new Map(); // to samo zapytanie w locie (wyszukiwanie i zdjecia tablicy naraz) = jedno wywolanie
+function tavily(query) {
+  if (!tavilyLive.has(query)) tavilyLive.set(query, tavilyCall(query).finally(() => tavilyLive.delete(query)));
+  return tavilyLive.get(query);
 }
-async function googleViaGemini(query, limit) {
-  if (!process.env.GEMINI_API_KEY) return [];
-  if (!genai) {
-    const { GoogleGenAI } = await import('@google/genai');
-    const { withModel } = await import('../core/geminiChain.js');
-    const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-    genai = (contents) => withModel((model) => ai.models.generateContent({ model, contents, config: { tools: [{ googleSearch: {} }] } }));
-  }
-  const r = await genai(`Wyszukaj w Google: ${query}
-Napisz w kilku zdaniach, co podaje kazde ze znalezionych zrodel.`);
-  const answer = String(r.text || '');
-  const gm = r.candidates?.[0]?.groundingMetadata || {};
-  const chunks = (gm.groundingChunks || []).map((c) => c.web).filter((w) => w?.uri);
-  // Fragment odpowiedzi oparty na danym zrodle sluzy jako jego opis.
-  const notes = chunks.map(() => []);
-  for (const s of gm.groundingSupports || []) for (const i of s.groundingChunkIndices || []) if (notes[i] && s.segment?.text) notes[i].push(s.segment.text);
-  const picked = chunks.slice(0, limit);
-  const urls = await Promise.all(picked.map((w) => unredirect(w.uri)));
-  const out = [];
-  picked.forEach((w, i) => {
-    // Tytul od Google to zwykle sama domena; prawdziwy tytul i trafnosc ocenia sie po przeczytaniu strony.
-    if (/^https?:\/\//.test(urls[i]) && !out.some((o) => o.url === urls[i])) out.push({ title: String(w.title || new URL(urls[i]).hostname), url: urls[i], snippet: (notes[i].join(' ') || answer).slice(0, 400), engine: 'google' });
+async function tavilyCall(query) {
+  const hit = tavilyCache.get(query);
+  if (hit && Date.now() - hit.at < 15 * 60000) return hit;
+  if (Date.now() < tavilyPause) throw new Error('tavily: przerwa po limicie');
+  const key = process.env.TAVILY_API_KEY;
+  const res = await fetch(TAVILY_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : { 'X-Tavily-Access-Mode': 'keyless' }) },
+    body: JSON.stringify({ query, max_results: 8, include_images: true }),
+    signal: AbortSignal.timeout(12000),
   });
+  if (res.status === 429 || res.status === 432 || res.status === 401) tavilyPause = Date.now() + 10 * 60000;
+  if (!res.ok) throw new Error(`tavily status ${res.status}`);
+  const j = await res.json();
+  const results = (Array.isArray(j.results) ? j.results : [])
+    .filter((r) => /^https?:\/\//.test(r?.url || '') && r.title && !/^https?:\/\/(www\.)?tavily\.com\//.test(r.url))
+    .map((r) => ({ title: String(r.title).trim(), url: r.url, snippet: String(r.content || '').replace(/\s+/g, ' ').trim().slice(0, 400) }));
+  const images = (Array.isArray(j.images) ? j.images : []).map((im) => (typeof im === 'string' ? im : im?.url)).filter((u) => /^https:\/\//.test(u || ''));
+  const out = { at: Date.now(), results, images };
+  if (results.length) {
+    tavilyCache.set(query, out);
+    if (tavilyCache.size > 200) tavilyCache.delete(tavilyCache.keys().next().value);
+  }
   return out;
 }
-async function google(query, limit) {
-  const key = `${limit}|${query}`;
-  const hit = googleCache.get(key);
-  if (hit && Date.now() - hit.at < 15 * 60000) return hit.results;
-  const results = await (googleImpl || googleViaGemini)(query, limit);
-  if (results.length) {
-    googleCache.set(key, { at: Date.now(), results });
-    if (googleCache.size > 200) googleCache.delete(googleCache.keys().next().value);
+
+/** Zdjecia do zapytania z Tavily (to samo wywolanie co wyszukiwanie, wiec zwykle z pamieci). */
+export async function searchImages(query, limit = 6) {
+  try {
+    return (await tavily(query)).images.slice(0, limit).map((url) => ({ url, title: '' }));
+  } catch {
+    return [];
   }
-  return results;
 }
 
 export async function searchWeb(query, limit = 6) {
@@ -139,7 +132,7 @@ export async function searchWeb(query, limit = 6) {
   for (const [engine, url] of ENGINES) {
     try {
       let results;
-      if (engine === 'google') results = await google(query, limit);
+      if (engine === 'tavily') results = (await tavily(query)).results.slice(0, limit);
       else {
         const res = await fetch(url(encodeURIComponent(query)), { headers: SEARCH_HEADERS, signal: AbortSignal.timeout(10000) });
         if (!res.ok) throw new Error(`${engine} status ${res.status}`);
