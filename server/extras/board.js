@@ -112,6 +112,7 @@ const CARD = {
   },
   required: ['typ', 'tytul', 'zrodlo'],
 };
+const REFINE_SCHEMA = { type: Type.OBJECT, properties: { zapytania: { type: Type.ARRAY, items: { type: Type.STRING } }, slowa_kluczowe: { type: Type.ARRAY, items: { type: Type.STRING } } }, required: ['zapytania'] };
 export const DATA_SCHEMA = { type: Type.OBJECT, properties: { karty: { type: Type.ARRAY, items: CARD } }, required: ['karty'] };
 export const TEXT_SCHEMA = {
   type: Type.OBJECT,
@@ -133,6 +134,34 @@ export function queriesFor(t, year = new Date().getFullYear()) {
   q.push(/\b20\d\d\b/.test(t) ? `${t} najnowsze wiadomości` : `${t} ${year}`);
   return q;
 }
+
+// ---------- trafnosc zrodel ----------
+const fold = (v) => String(v || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l');
+const STOP = new Set(['jak', 'dla', 'czy', 'oraz', 'sie', 'jest', 'sa', 'the', 'and', 'for', 'pod', 'nad', 'przez', 'albo', 'lub', 'tak', 'jaki', 'jakie', 'jaka', 'ktore', 'ktory', 'najlepsze', 'najlepszy', 'analiza', 'temat', 'informacje', 'wszystko', 'zbadaj', 'kontekst', 'katem']);
+/**
+ * Slowa kluczowe tematu jako rdzenie (polska odmiana: "replik", "repliki", "replika" -> "repli"),
+ * bez slow pomocniczych i lat. Krotkie skroty (ASG, VR) zostaja w calosci i lapia sie jako osobne slowa.
+ */
+export function topicKeys(t, extra = []) {
+  const words = [...fold(t).split(/[^a-z0-9]+/), ...extra.flatMap((e) => fold(e).split(/[^a-z0-9]+/))];
+  const keys = new Set();
+  for (const w of words) {
+    if (!w || STOP.has(w) || /^\d+$/.test(w)) continue;
+    if (w.length <= 3) {
+      if (w.length >= 2) keys.add(w);
+      continue;
+    }
+    keys.add(w.slice(0, Math.min(5, w.length - 1)));
+  }
+  return [...keys];
+}
+/** Ile slow kluczowych wystepuje w tekscie (krotkie jako osobne slowa, dluzsze jako poczatek slowa). */
+export function keyHits(text, keys) {
+  const f = ` ${fold(text).replace(/[^a-z0-9]+/g, ' ')} `;
+  return keys.filter((k) => (k.length <= 3 ? f.includes(` ${k} `) : f.includes(` ${k}`))).length;
+}
+/** Strona jest na temat, gdy ma przynajmniej polowe slow kluczowych tematu (min. jedno). */
+export const isRelevant = (text, keys, need = Math.max(1, Math.ceil(keys.length * 0.6))) => keys.length === 0 || keyHits(text, keys) >= need;
 
 async function images(query) {
   try {
@@ -172,26 +201,52 @@ export async function research(topic, { onStep = () => {}, onPartial = () => {},
   const findImages = deps.images || images;
   const genMs = deps.genMs || GEN_MS;
 
+  let keys = topicKeys(t);
+  const need = Math.max(1, Math.ceil(keys.length * 0.6));
+  let imgsP = findImages(t);
+  const byUrl = new Map();
+  // Na przemian z kazdego zapytania (rozne strony zamiast pieciu wynikow jednego), tylko trafne.
+  const collect = async (queries) => {
+    const lists = await Promise.all(queries.map((q) => search(q, 6).catch(() => [])));
+    for (let i = 0; i < 6; i++) {
+      for (const l of lists) {
+        const r = l[i];
+        if (r?.url && !byUrl.has(r.url) && isRelevant(`${r.title} ${r.snippet} ${r.url}`, keys, need)) byUrl.set(r.url, r);
+      }
+    }
+  };
   const queries = queriesFor(t);
   onStep(`Szukam w sieci (${pl(queries.length, 'zapytanie', 'zapytania', 'zapytań')})`);
-  const imgsP = findImages(t);
-  const lists = await Promise.all(queries.map((q) => search(q, 5).catch(() => [])));
-  // Na przemian z kazdego zapytania: rozne strony zamiast pieciu wynikow jednego.
-  const byUrl = new Map();
-  for (let i = 0; i < 5; i++) for (const l of lists) if (l[i]?.url && !byUrl.has(l[i].url)) byUrl.set(l[i].url, l[i]);
+  await collect(queries);
+  // Wyszukiwarka dala strony o czyms innym (np. "tuning" gitar zamiast replik ASG): model doprecyzowuje.
+  if (byUrl.size < 3) {
+    onStep('Doprecyzowuję wyszukiwanie');
+    const plan = await within(
+      gen(`Wyszukiwarka dla tematu "${t}" zwrocila strony nie na temat. Wyjasnij sobie skroty i dziedzine (np. ASG = airsoft) i podaj 3 lepsze, konkretne zapytania (w jezyku, w ktorym najlepiej szukac) oraz 2-4 slowa kluczowe dziedziny, ktore musza byc na trafnej stronie.`, REFINE_SCHEMA).catch(() => ({})),
+      12000,
+      {},
+    );
+    const extra = (Array.isArray(plan.slowa_kluczowe) ? plan.slowa_kluczowe : []).map((w) => str(w, 30)).filter(Boolean).slice(0, 4);
+    keys = [...new Set([...keys, ...topicKeys('', extra)])];
+    const better = (Array.isArray(plan.zapytania) ? plan.zapytania : []).map((q) => str(q, 120)).filter(Boolean).slice(0, 3);
+    if (better.length) {
+      imgsP = findImages(better[0]); // zdjecia z pierwszego zapytania tez byly zapewne nie na temat
+      await collect(better);
+    }
+  }
   const found = [...byUrl.values()].slice(0, PAGES);
-  if (!found.length) throw new Error('Wyszukiwarka nic nie zwróciła.');
+  if (!found.length) throw new Error(`Nie znalazłem stron na temat „${t}” (wyszukiwarka zwracała strony o czymś innym). Spróbuj nazwać temat inaczej.`);
 
   onStep(`Czytam ${pl(found.length, 'stronę', 'strony', 'stron')}`);
   const texts = await Promise.all(found.map((r) => within(fetchText(r.url, PAGE_CHARS).catch(() => ''), READ_MS, '')));
   const sources = found
     .map((r, i) => ({ title: str(r.title, 140), url: r.url, text: texts[i] && texts[i].length > 300 ? texts[i] : str(r.snippet, 400) }))
-    .filter((s) => s.text.length > 60);
-  if (!sources.length) throw new Error('Żadna ze znalezionych stron nie dała się przeczytać.');
+    .filter((s) => s.text.length > 60 && isRelevant(`${s.title} ${s.text}`, keys, need));
+  if (!sources.length) throw new Error(`Przeczytane strony nie dotyczyły tematu „${t}”. Spróbuj nazwać temat inaczej.`);
 
   onStep('Układam wyniki w karty');
   const listing = sources.map((s, i) => `[${i + 1}] ${s.title} (${s.url})\n${s.text}`).join('\n\n');
-  const head = `Zbadales temat: "${t}". Pisz po polsku, TYLKO na podstawie ponizszych zrodel.\n`;
+  const head = `Zbadales temat: "${t}". Pisz po polsku, TYLKO na podstawie ponizszych zrodel. Zrodlo, ktore nie dotyczy tego tematu, pomin.\n`;
   const board = {
     id: nanoid(10),
     at: Date.now(),
@@ -240,6 +295,8 @@ export async function research(topic, { onStep = () => {}, onPartial = () => {},
       onPartial({ ...board, karty: [...board.karty] });
     }
   };
+  // Tylko zdjecia, ktorych opis pasuje do tematu (jak przy stronach).
+  imgsP = imgsP.then((x) => x.filter((im, i) => isRelevant(`${im.title} ${im.url}`, keys, need) && x.findIndex((o) => o.title === im.title) === i)).catch(() => []);
   imgsP.then((x) => (imgs = x));
   await Promise.race([dataP.then(partial), textP.then(partial)]);
   await Promise.all([dataP, textP]);

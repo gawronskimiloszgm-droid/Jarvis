@@ -16,8 +16,9 @@ test('liczby w tekscie: separatory tysiecy, przecinek dziesietny, procent, nie f
 });
 
 const SOURCES = [
-  { title: 'Ankieta', url: 'https://a.pl/x', text: 'Udzial gogli: Quest 3 to 25,1%, Quest 2 to 22,4%, Index 9,8%. Ponad 100 tytulow.' },
-  { title: 'News', url: 'https://b.pl/y', text: 'W 2026 roku sprzedaz wzrosla.' },
+  { title: 'Ankieta: gogle VR na Steam', url: 'https://a.pl/x', text: 'Udzial gogli: Quest 3 to 25,1%, Quest 2 to 22,4%, Index 9,8%. Ponad 100 tytulow.' },
+  { title: 'News o goglach VR', url: 'https://b.pl/y', text: 'W 2026 roku sprzedaz wzrosla.' },
+  { title: 'Recenzja gogli VR', url: 'https://c.pl/z', text: 'Quest 3 jest wygodny.' },
 ];
 
 test('karty: potwierdzone i niepotwierdzone liczby, odrzucone puste i bledne', () => {
@@ -38,9 +39,9 @@ const DEPS = (over = {}) => ({
   generate: async (prompt, schema) => (schema === B.DATA_SCHEMA
     ? { karty: [{ typ: 'wykres', tytul: 'Udzialy', jednostka: '%', zrodlo: 1, slupki: [{ etykieta: 'Quest 3', wartosc: 25.1 }, { etykieta: 'Index', wartosc: 9.8 }] }, { typ: 'liczba', tytul: 'Gry', liczba: '100+', wartosc_liczbowa: 100, zrodlo: 1 }, { typ: 'teza', tytul: 'Nie ta polowa', tekst: 'x', zrodlo: 1 }] }
     : { tytul: 'Gogle VR', streszczenie: 'Quest prowadzi.', wnioski: ['Quest 3 na czele'], karty: [{ typ: 'teza', tytul: 'Wniosek', tekst: 'Rynek rosnie.', zrodlo: 2 }] }),
-  searchWeb: async () => [{ title: 'Ankieta', url: 'https://a.pl/x', snippet: 's' }, { title: 'News', url: 'https://b.pl/y', snippet: 's' }],
+  searchWeb: async () => [...SOURCES.map((s) => ({ title: s.title, url: s.url, snippet: 's' })), { title: 'Tuning gitary krok po kroku', url: 'https://gitara.pl/t', snippet: 's' }],
   fetchPageText: async (url) => SOURCES.find((s) => s.url === url).text.padEnd(400, ' .'),
-  images: async () => [{ url: 'https://img.pl/1.jpg', title: 'Quest 3' }],
+  images: async () => [{ url: 'https://img.pl/1.jpg', title: 'Gogle VR Quest 3' }, { url: 'https://img.pl/2.jpg', title: 'Gitara elektryczna' }, { url: 'https://img.pl/3.jpg', title: 'Gogle VR Quest 3' }],
   ...over,
 });
 
@@ -50,10 +51,10 @@ test('badanie: zapytania bez modelu, dwie rownolegle polowy (dane i wnioski), zd
   const steps = [];
   const partials = [];
   const board = await B.research('gogle VR', { onStep: (s) => steps.push(s), onPartial: (b) => partials.push(b.karty.length), deps: DEPS() });
-  assert.deepEqual(steps, ['Szukam w sieci (3 zapytania)', 'Czytam 2 strony', 'Układam wyniki w karty']);
+  assert.deepEqual(steps, ['Szukam w sieci (3 zapytania)', 'Czytam 3 strony', 'Układam wyniki w karty']);
   assert.equal(board.tytul, 'Gogle VR');
-  assert.equal(board.zrodla.length, 2);
-  assert.deepEqual(board.karty.map((c) => c.typ), ['wykres', 'liczba', 'obraz', 'teza'], 'teza z polowy danych odrzucona');
+  assert.deepEqual(board.zrodla.map((z) => z.url), SOURCES.map((s) => s.url), 'strona o gitarze pominieta');
+  assert.deepEqual(board.karty.map((c) => c.typ), ['wykres', 'liczba', 'obraz', 'teza'], 'teza z polowy danych odrzucona, tylko jedno zdjecie na temat');
   assert.equal(board.karty[0].potwierdzone, true);
   assert.ok(partials.length >= 1, 'wynik czesciowy przed calym');
   await assert.rejects(B.research('', {}), /Podaj temat/);
@@ -70,6 +71,39 @@ test('limit czasu: zawieszona polowa nie blokuje tablicy; wolna strona odpada', 
   assert.ok(Date.now() - t0 < 3000, `trwalo ${Date.now() - t0} ms`);
   assert.deepEqual(board.karty.filter((c) => c.typ !== 'obraz').map((c) => c.tytul), ['W']);
   await assert.rejects(B.research('gogle VR', { deps: DEPS({ genMs: 200, generate: () => new Promise(() => {}) }) }), /nie zdążył/);
+});
+
+test('trafnosc: rdzenie slow tematu, skroty jako osobne slowa', () => {
+  const keys = B.topicKeys('tuning replik ASG');
+  assert.deepEqual(keys, ['tunin', 'repli', 'asg']);
+  assert.equal(B.keyHits('Tuning samochodow - mtuning.pl', keys), 1);
+  assert.equal(B.keyHits('Repliki ASG: tuning AEG krok po kroku', keys), 3);
+  assert.equal(B.keyHits('Gasgen tuningowy', keys), 1, 'asg tylko jako osobne slowo');
+  assert.equal(B.isRelevant('Tuning auta, chiptuning', keys), false);
+  assert.equal(B.isRelevant('Sklep ASG, repliki broni', keys), true);
+  assert.deepEqual(B.topicKeys('Jak działa łożysko'), ['dzial', 'lozys']);
+  assert.equal(B.isRelevant('cokolwiek', []), true);
+});
+
+test('wyszukiwarka nie na temat: model doprecyzowuje zapytania, a gdy nic nie pasuje, jasny blad', async () => {
+  const OFF = [{ title: 'Tuning samochodow', url: 'https://mtuning.pl/', snippet: 'Chiptuning aut' }, { title: '3D Tuning', url: 'https://3dtuning.com/', snippet: 'konfigurator aut' }];
+  const ASG = [{ title: 'Airsoft: tuning replik AEG', url: 'https://asg.pl/a', snippet: 'Wymiana sprezyny w replice' }, { title: 'Upgrade repliki ASG', url: 'https://asg.pl/b', snippet: 'lufa precyzyjna' }, { title: 'Tuning ASG - poradnik', url: 'https://asg.pl/c', snippet: 'gearbox' }];
+  const asked = [];
+  const steps = [];
+  const deps = DEPS({
+    searchWeb: async (q) => (asked.push(q), /airsoft/.test(q) ? ASG : OFF),
+    fetchPageText: async (url) => `${url.includes('asg.pl') ? 'Repliki ASG airsoft, tuning gearboxa.' : 'Tuning aut.'}`.padEnd(400, ' .'),
+    generate: async (prompt, schema) => (schema.properties.zapytania
+      ? { zapytania: ['airsoft tuning replik', 'airsoft upgrade AEG'], slowa_kluczowe: ['airsoft'] }
+      : { tytul: 'Tuning replik ASG', streszczenie: 'S', karty: [{ typ: 'teza', tytul: 'W', tekst: 'x', zrodlo: 1 }] }),
+    images: async () => [],
+  });
+  const board = await B.research('tuning replik ASG', { onStep: (s) => steps.push(s), deps });
+  assert.ok(steps.includes('Doprecyzowuję wyszukiwanie'));
+  assert.ok(asked.includes('airsoft tuning replik'));
+  assert.ok(board.zrodla.every((z) => z.url.startsWith('https://asg.pl/')), JSON.stringify(board.zrodla));
+  // Nic na temat nawet po doprecyzowaniu: zadnej tablicy z obcych stron.
+  await assert.rejects(B.research('tuning replik ASG', { deps: { ...deps, searchWeb: async () => OFF } }), /Nie znalazłem stron na temat/);
 });
 
 test('narzedzia glosowe', async () => {
