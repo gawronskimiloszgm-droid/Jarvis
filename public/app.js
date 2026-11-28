@@ -1697,6 +1697,56 @@ function harmonicRing(ctx, cx, cy, R, amp, t, phase, color, lw) {
   ctx.stroke();
 }
 
+// Obrecz w 3D: okrag o promieniu r, obrocony o "tilt" wokol osi X i o "yaw" wokol osi Z, rzucany
+// z lekka perspektywa. Przednia polowa jasniejsza od tylnej (glebia), po obreczy biegnie kometa.
+function gyroRing(ctx, cx, cy, r, tilt, yaw, spin, color, lw, comet) {
+  const STEPS = 90;
+  const ct = Math.cos(tilt), st = Math.sin(tilt), cyw = Math.cos(yaw), syw = Math.sin(yaw);
+  const pt = (a) => {
+    const x = Math.cos(a) * r;
+    const y0 = Math.sin(a) * r;
+    const y = y0 * ct;
+    const z = y0 * st;
+    const k = 1 / (1 - (z / r) * 0.18); // blizsza polowa odrobine wieksza
+    return { x: cx + (x * cyw - y * syw) * k, y: cy + (x * syw + y * cyw) * k, z: z / r };
+  };
+  let prev = pt(0);
+  for (let i = 1; i <= STEPS; i++) {
+    const cur = pt((i / STEPS) * Math.PI * 2);
+    ctx.beginPath();
+    ctx.moveTo(prev.x, prev.y);
+    ctx.lineTo(cur.x, cur.y);
+    ctx.strokeStyle = color(0.18 + (cur.z + 1) * 0.22);
+    ctx.lineWidth = lw * (0.7 + (cur.z + 1) * 0.3);
+    ctx.stroke();
+    prev = cur;
+  }
+  // Kometa z gasnacym ogonem.
+  for (let i = 0; i < 26; i++) {
+    const p = pt(spin - i * 0.022);
+    const f = 1 - i / 26;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, Math.max(0.6, comet * f * (0.75 + (p.z + 1) * 0.25)), 0, Math.PI * 2);
+    ctx.fillStyle = color(0.9 * f * (0.55 + (p.z + 1) * 0.25));
+    ctx.fill();
+  }
+}
+
+// Wyladowanie: postrzepiona linia miedzy dwoma punktami (losowane co kilkadziesiat ms, nie co klatke).
+function boltPath(x0, y0, x1, y1, jag) {
+  const pts = [[x0, y0]];
+  const n = 7;
+  const dx = x1 - x0, dy = y1 - y0;
+  const len = Math.hypot(dx, dy) || 1;
+  for (let i = 1; i < n; i++) {
+    const f = i / n;
+    const off = (Math.random() - 0.5) * jag * Math.sin(f * Math.PI);
+    pts.push([x0 + dx * f - (dy / len) * off, y0 + dy * f + (dx / len) * off]);
+  }
+  pts.push([x1, y1]);
+  return pts;
+}
+
 // Wierzcholki wielokata foremnego (n bokow, promien r, obrot rot).
 function polyPoints(cx, cy, n, r, rot) {
   const pts = [];
@@ -1759,6 +1809,9 @@ function startCoreVisual(cv, seed = 42, theme = CORE_THEMES.jarvis) {
   let lastT = performance.now();
   // Fale uderzeniowe: wypuszczane z fali harmonicznej, gdy glos nagle rosnie (poczatek slowa).
   const shocks = [];
+  const sparks = []; // iskry wyrzucane z fali uderzeniowej
+  let bolts = [];
+  let boltAt = 0;
   let shockCool = 0;
 
   // Bufor "jasnej warstwy" (fala, geometria, czastki) - miekki blask przez rozmycie gotowego obrazu.
@@ -1881,6 +1934,26 @@ function startCoreVisual(cv, seed = 42, theme = CORE_THEMES.jarvis) {
       ctx.fill();
     }
 
+    // 4b. Wolumetryczne promienie ze srodka - waskie kliny gasnace na zewnatrz, powoli wiruja,
+    // jasnieja przy glosie. Jak swiatlo przebijajace mgle w kinie.
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const rays = ctx.createRadialGradient(cx, cy, base * 0.04, cx, cy, base * 0.98);
+    rays.addColorStop(0, SCAN_ICE(0.16 + lvl * 0.22));
+    rays.addColorStop(0.45, SCAN_BLUE(0.05 + lvl * 0.07));
+    rays.addColorStop(1, SCAN_BLUE(0));
+    ctx.fillStyle = rays;
+    for (let i = 0; i < 14; i++) {
+      const a = t * 0.05 + i * 0.4488 + Math.sin(t * 0.3 + i * 1.7) * 0.08;
+      const wdt = 0.035 + 0.03 * (0.5 + 0.5 * Math.sin(t * 0.9 + i * 2.3));
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, base * 0.98, a - wdt, a + wdt);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+
     // --- Jasna warstwa (bufor z blaskiem, mieszanie addytywne).
     bloomCtx.save();
     bloomCtx.globalCompositeOperation = 'lighter';
@@ -1916,6 +1989,10 @@ function startCoreVisual(cv, seed = 42, theme = CORE_THEMES.jarvis) {
       m.py = y;
     });
 
+    // 5b. Dwie obrecze-zyroskopy krazace w 3D wokol fali, kazda z biegnaca kometa.
+    gyroRing(bloomCtx, cx, cy, base * 0.64, 1.15 + Math.sin(t * 0.21) * 0.15, t * 0.17 * drive, t * 1.3 * drive, SCAN_ICE, 1.2, base * 0.016);
+    gyroRing(bloomCtx, cx, cy, base * 0.66, 1.25 + Math.cos(t * 0.17) * 0.15, -t * 0.13 * drive + 1.9, -t * 1.05 * drive + 2, SCAN_BLUE, 1, base * 0.013);
+
     // 6. Fala harmoniczna - trzy przeplecione przebiegi; amplituda rosnie z glosem.
     const R = base * 0.5;
     const amp = 0.045 + lvl * 0.16 + breathe * 0.015;
@@ -1927,6 +2004,12 @@ function startCoreVisual(cv, seed = 42, theme = CORE_THEMES.jarvis) {
     shockCool -= dt;
     if (rise > 0.06 && shockCool <= 0) {
       shocks.push({ r: R / base, a: Math.min(1, 0.5 + rise * 4) });
+      for (let k = 0; k < 18; k++) {
+        const a = Math.random() * Math.PI * 2;
+        const v = 0.5 + Math.random() * 0.9;
+        sparks.push({ x: Math.cos(a) * 0.5, y: Math.sin(a) * 0.5, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.5 + Math.random() * 0.5 });
+      }
+      if (sparks.length > 120) sparks.splice(0, sparks.length - 120);
       shockCool = 0.35;
     }
     for (let i = shocks.length - 1; i >= 0; i--) {
@@ -1941,6 +2024,27 @@ function startCoreVisual(cv, seed = 42, theme = CORE_THEMES.jarvis) {
       bloomCtx.arc(cx, cy, sh.r * base, 0, Math.PI * 2);
       bloomCtx.strokeStyle = SCAN_ICE(sh.a * 0.6);
       bloomCtx.lineWidth = 1.6;
+      bloomCtx.stroke();
+    }
+
+    // 7b. Iskry: leca na zewnatrz, hamuja i gasna, zostawiajac smuge.
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const sk = sparks[i];
+      sk.life -= dt * 1.2;
+      if (sk.life <= 0) {
+        sparks.splice(i, 1);
+        continue;
+      }
+      const ox = sk.x, oy = sk.y;
+      sk.x += sk.vx * dt;
+      sk.y += sk.vy * dt;
+      sk.vx *= 0.94;
+      sk.vy *= 0.94;
+      bloomCtx.beginPath();
+      bloomCtx.moveTo(cx + ox * base, cy + oy * base);
+      bloomCtx.lineTo(cx + sk.x * base, cy + sk.y * base);
+      bloomCtx.strokeStyle = SCAN_WHITE(Math.min(1, sk.life) * 0.9);
+      bloomCtx.lineWidth = 1.3;
       bloomCtx.stroke();
     }
 
@@ -1968,6 +2072,26 @@ function startCoreVisual(cv, seed = 42, theme = CORE_THEMES.jarvis) {
       bloomCtx.arc(x, y, base * 0.011, 0, Math.PI * 2);
       bloomCtx.fillStyle = SCAN_WHITE(0.75);
       bloomCtx.fill();
+    });
+
+    // 8b. Wyladowania: przy glosie z wierzcholkow splotu do fali przeskakuja postrzepione luki.
+    if (lvl > 0.22 && now - boltAt > 70) {
+      boltAt = now;
+      bolts = [];
+      const verts = [...triA, ...triB];
+      const count = 1 + Math.floor(lvl * 3);
+      for (let k = 0; k < count; k++) {
+        const [vx, vy] = verts[Math.floor(Math.random() * verts.length)];
+        const a = Math.atan2(vy - cy, vx - cx) + (Math.random() - 0.5) * 0.9;
+        bolts.push(boltPath(vx, vy, cx + Math.cos(a) * R, cy + Math.sin(a) * R, base * 0.09));
+      }
+    } else if (lvl <= 0.22) bolts = [];
+    bolts.forEach((pts) => {
+      bloomCtx.beginPath();
+      pts.forEach(([x, y], i) => (i ? bloomCtx.lineTo(x, y) : bloomCtx.moveTo(x, y)));
+      bloomCtx.strokeStyle = SCAN_WHITE(0.55 + lvl * 0.4);
+      bloomCtx.lineWidth = 1.1;
+      bloomCtx.stroke();
     });
 
     // 9. Punkt skupienia w samym srodku + rozblysk na poczatku wypowiedzi.
@@ -2000,6 +2124,47 @@ function startCoreVisual(cv, seed = 42, theme = CORE_THEMES.jarvis) {
     ctx.filter = 'none';
     ctx.globalAlpha = 1;
     ctx.drawImage(bloomCv, 0, 0);
+    // Aberracja chromatyczna: ten sam obraz przesuniety i przebarwiony w obie strony.
+    const fringe = (1.2 + lvl * 2.2) * dpr;
+    ctx.globalAlpha = 0.16 + lvl * 0.12;
+    ctx.filter = `blur(${1.5 * dpr}px) hue-rotate(-50deg) saturate(2.2)`;
+    ctx.drawImage(bloomCv, -fringe, 0);
+    ctx.filter = `blur(${1.5 * dpr}px) hue-rotate(50deg) saturate(2.2)`;
+    ctx.drawImage(bloomCv, fringe, 0);
+    ctx.filter = 'none';
+    ctx.globalAlpha = 1;
+    ctx.restore();
+
+    // 9b. Anamorficzny blysk obiektywu: pozioma smuga przez srodek i dwa "duchy" soczewki,
+    // mocniejsze przy glosie i na poczatku slowa.
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const fl = 0.22 + lvl * 0.45 + flare * 0.5;
+    const streakW = base * (0.95 + lvl * 0.35);
+    ctx.translate(cx, cy);
+    ctx.scale(1, 0.018 + lvl * 0.01);
+    const streak = ctx.createRadialGradient(0, 0, 0, 0, 0, streakW);
+    streak.addColorStop(0, SCAN_WHITE(Math.min(1, fl)));
+    streak.addColorStop(0.25, SCAN_ICE(fl * 0.5));
+    streak.addColorStop(1, SCAN_BLUE(0));
+    ctx.fillStyle = streak;
+    ctx.beginPath();
+    ctx.arc(0, 0, streakW, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    [[-0.42, 0.05, 0.12], [0.7, 0.03, 0.08]].forEach(([off, rad, al]) => {
+      const gx = cx + off * base * Math.cos(t * 0.2);
+      const gy = cy + off * base * 0.12 * Math.sin(t * 0.2);
+      const g = ctx.createRadialGradient(gx, gy, 0, gx, gy, base * rad * (1 + lvl));
+      g.addColorStop(0, SCAN_ICE(al * (0.6 + lvl)));
+      g.addColorStop(1, SCAN_ICE(0));
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(gx, gy, base * rad * (1 + lvl), 0, Math.PI * 2);
+      ctx.fill();
+    });
     ctx.restore();
 
     // 10. Napis pod splotem.
