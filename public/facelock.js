@@ -32,7 +32,7 @@
   function voiceLoad() {
     for (const k of ['granted', 'denied']) {
       if (VOICE[k]) continue;
-      const a = new Audio(`/sounds/lock-${k}.mp3`);
+      const a = new Audio(`/sounds/lock-${k}.mp3?v=2`); // v: nowsze nagranie omija pamiec przegladarki
       a.preload = 'auto';
       a.volume = 1;
       VOICE[k] = a;
@@ -737,8 +737,8 @@
     if (withVoice) voice('granted', 'ok');
     else sfx('ok');
     ov.say('DOSTĘP PRZYZNANY', text);
-    // Napis zostaje, dopoki Jarvis nie powie calego zdania (ok. 3 s).
-    await sleep(withVoice ? 2600 : 1500);
+    // Napis zostaje, dopoki Jarvis nie powie calego zdania (ok. 2,6 s).
+    await sleep(withVoice ? 2100 : 1500);
   }
 
   /** Bramka przy wejsciu. lock: { required, device, enrolled, faceBlocked } z /api/health. */
