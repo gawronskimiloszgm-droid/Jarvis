@@ -12,7 +12,9 @@
   const HUMAN_VER = '3.3.6';
   const HUMAN_URL = `https://cdn.jsdelivr.net/npm/@vladmandic/human@${HUMAN_VER}/dist/human.esm.js`;
   const MODELS = `https://cdn.jsdelivr.net/npm/@vladmandic/human@${HUMAN_VER}/models/`;
-  const LIVE_MIN = 0.6;
+  // Antyspoofing odcina tylko oczywiste falszerstwa (modele bywaja kapryszne); przed zdjeciem chronia
+  // polecenia: mrugniecie i losowy ruch.
+  const LIVE_MIN = 0.25;
   const SCAN_MS = 35000;
 
   const sfx = (n) => {
@@ -132,6 +134,7 @@
       <div class="fl-top">J.A.R.V.I.S. · IDENTYFIKACJA BIOMETRYCZNA<b>PROTOKÓŁ DOSTĘPU · POZIOM WŁAŚCICIELA</b></div>
       <div class="fl-bottom"><div class="fl-big"></div><div class="fl-sub"></div><div class="fl-slot"></div></div>`;
     document.body.append(root);
+    document.body.classList.add('fl-lock'); // rdzen, galaktyka i nasluch "Jarvis" pauzuja na czas skanu
     requestAnimationFrame(() => root.classList.add('fl-in'));
     const cv = root.querySelector('.fl-cv');
     const ctx = cv.getContext('2d');
@@ -415,6 +418,12 @@
         if (stepRows.length) panel(g.cx + R + 90, g.cy - 60, 'WERYFIKACJA', stepRows, 'left');
         if (S.loading.length) panel(g.cx + R + 90, g.cy - 60, 'INICJALIZACJA', S.loading.map((l) => [l[0], l[1] ? 'OK' : '...', l[1] ? 'ok' : '']), 'left');
       }
+      if (S.diag && S.mode === 'denied') {
+        ctx.textAlign = 'center';
+        ctx.font = '10px "JetBrains Mono", monospace';
+        ctx.fillStyle = 'rgba(255,200,200,.75)';
+        ctx.fillText(S.diag, g.cx, h - 14);
+      }
       if (S.warn) {
         ctx.textAlign = 'center';
         ctx.font = '600 12px "JetBrains Mono", monospace';
@@ -449,6 +458,7 @@
       slot,
       setMode(m) {
         S.mode = m;
+        if (m !== 'denied') S.diag = '';
         root.classList.toggle('fl-deny', m === 'denied');
         if (m === 'denied' || m === 'granted') S.warn = '';
         if (m === 'denied') {
@@ -477,6 +487,7 @@
         await sleep(900);
         cancelAnimationFrame(raf);
         root.remove();
+        if (!document.querySelector('.fl-root')) document.body.classList.remove('fl-lock');
       },
     };
   }
@@ -529,6 +540,11 @@
     let mouthWide = false;
     let lastSpoofT = -1;
     const t0 = performance.now();
+    // Diagnostyka (pokazywana przy odmowie): ile klatek/s, jak nisko spadly oczy, jak daleko glowa, usta.
+    const diag = { frames: 0, eyeMin: 1, yawMax: 0, mouthMax: 0 };
+    const diagText = () =>
+      `klatki ${Math.round(diag.frames / ((performance.now() - t0) / 1000))}/s · oczy min ${Math.round(diag.eyeMin * 100)}% · obrót ${diag.yawMax}° · usta ${diag.mouthMax}% · antyspoof ${Math.round(median(reals) * 100)}% · żywość ${Math.round(median(lives) * 100)}% · ujęcia ${descs.length}`;
+    const failWith = (msg) => Object.assign(new Error(msg), { diag: diagText() });
     S.steps = need.map((k) => ({ key: k, label: STEP_TEXT[k][0], state: 'now' }));
     const current = () => need.find((k) => !done.has(k));
     const showStep = () => {
@@ -560,6 +576,7 @@
         continue;
       }
       const m = f.mesh;
+      diag.frames++;
       const ang = f.rotation?.angle || {};
       const yaw = ang.yaw || 0;
       const pitch = ang.pitch || 0;
@@ -573,11 +590,13 @@
       const realM = median(reals);
       const liveM = median(lives);
       const size = (f.box?.[2] || 0) / S.vw;
-      S.warn = size < 0.14 ? 'PODEJDŹ BLIŻEJ' : size > 0.85 ? 'ODSUŃ SIĘ OD KAMERY' : reals.length >= 4 && (realM < LIVE_MIN || liveM < LIVE_MIN) ? 'SŁABY ANTYSPOOFING · WIĘCEJ ŚWIATŁA NA TWARZ' : '';
+      S.warn = size < 0.14 ? 'PODEJDŹ BLIŻEJ' : size > 0.85 ? 'ODSUŃ SIĘ OD KAMERY' : reals.length >= 4 && (realM < 0.45 || liveM < 0.45) ? 'SŁABY ANTYSPOOFING · WIĘCEJ ŚWIATŁA NA TWARZ' : '';
 
       // Mrugniecie: oczy ponizej 60% Twojego zwyklego otwarcia i z powrotem (wykrywane w kazdej klatce).
       const eo = eyeOpen(m);
       const base = opens.length >= 5 ? median(opens) : eo;
+      if (opens.length >= 5) diag.eyeMin = Math.min(diag.eyeMin, eo / (base || 1));
+      diag.yawMax = Math.max(diag.yawMax, Math.round((Math.abs(yaw) * 180) / Math.PI));
       const closed = eo < base * 0.6;
       if (!closed) {
         opens.push(eo);
@@ -592,6 +611,7 @@
       if (Math.abs(yaw) > 0.26) turned = true;
       if (turned && Math.abs(yaw) < 0.16) pass('obrot');
       const mp = mouthPct(m);
+      diag.mouthMax = Math.max(diag.mouthMax, Math.round(mp));
       if (mp > 18) mouthWide = true;
       if (mouthWide && mp < 9) pass('usta');
 
@@ -613,12 +633,13 @@
       };
       S.progress = (done.size + Math.min(1, descs.length / collect)) / (need.length + 1);
       if (!current() && descs.length >= collect && reals.length >= 3 && realM >= LIVE_MIN && liveM >= LIVE_MIN) {
-        return { descriptors: descs, real: Math.round(realM * 100) / 100, live: Math.round(liveM * 100) / 100, steps: [...done] };
+        console.info('[skaner]', diagText());
+        return { descriptors: descs, real: Math.round(realM * 100) / 100, live: Math.round(liveM * 100) / 100, steps: [...done], diag: diagText() };
       }
       if (!current()) ov.say('PATRZ W OBIEKTYW', descs.length < collect ? 'Zbieram ujęcia twarzy' : 'Sprawdzam, czy to żywa twarz');
     }
-    if (reals.length >= 4 && (median(reals) < LIVE_MIN || median(lives) < LIVE_MIN)) throw new Error(`Antyspoofing ${Math.round(median(reals) * 100)}%, żywość ${Math.round(median(lives) * 100)}% (potrzeba ${LIVE_MIN * 100}%). Więcej światła na twarz albo użyj hasła.`);
-    throw new Error(current() ? `Nie wykryto: ${STEP_TEXT[current()][0].toLowerCase()}.` : 'Nie udało się zebrać ujęć twarzy.');
+    if (reals.length >= 4 && (median(reals) < LIVE_MIN || median(lives) < LIVE_MIN)) throw failWith(`To nie wygląda na żywą twarz (antyspoofing ${Math.round(median(reals) * 100)}%). Więcej światła na twarz albo użyj hasła.`);
+    throw failWith(current() ? `Nie wykryto: ${STEP_TEXT[current()][0].toLowerCase()}.` : 'Nie udało się zebrać ujęć twarzy.');
   }
 
   async function api(path, body, token) {
@@ -727,7 +748,13 @@
       ov.setMode('verify');
       ov.S.steps.forEach((s) => (s.state = 'ok'));
       ov.say('WERYFIKACJA TOŻSAMOŚCI', 'Porównuję odcisk twarzy');
-      const [r] = await Promise.all([api('/api/lock/face', { nonce: ch.nonce, ...got }, device), sleep(1100)]);
+      const [r] = await Promise.all([
+        api('/api/lock/face', { nonce: ch.nonce, descriptors: got.descriptors, real: got.real, live: got.live, steps: got.steps }, device).catch((e) => {
+          const sc = e.data?.score != null ? ` · zgodność ${Math.round(e.data.score * 100)}% (próg ${Math.round(e.data.threshold * 100)}%)` : '';
+          throw Object.assign(e, { diag: got.diag + sc });
+        }),
+        sleep(700),
+      ]);
       ov.S.readouts['ZGODNOŚĆ'] = [`${Math.round(r.score * 100)}%`, 'ok'];
       return r.session;
     } finally {
@@ -765,6 +792,9 @@
           ov.S.flash = 1;
           sfx('err');
           ov.say('ODMOWA DOSTĘPU', err.message || 'Nie rozpoznano twarzy.');
+          if (err.diag) console.warn('[skaner]', err.diag);
+          window.JarvisFaceLock.lastDiag = err.diag || '';
+          ov.S.diag = err.diag || '';
           if (err.status === 429) lock.faceBlocked = true;
           const choice = await new Promise((r) => ov.buttons([...(err.status === 429 ? [] : [['Skanuj ponownie', () => r('retry')]]), ['Użyj hasła', () => r('password'), true]]));
           ov.buttons([]);
@@ -820,6 +850,7 @@
       ov.S.flash = 1;
       sfx('err');
       ov.say('REJESTRACJA PRZERWANA', err.message);
+      ov.S.diag = err.diag || '';
       await new Promise((r) => ov.buttons([['Zamknij', () => r(), true]]));
       ov.buttons([]);
       return false;

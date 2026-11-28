@@ -17,9 +17,15 @@ import * as bus from '../core/bus.js';
 const SNAP = () => process.env.FACE_SNAPSHOT || 'face-id';
 const DIM = 1024; // faceres
 const MIN_ENROLL = 5;
-const FLOOR = 0.58; // najnizszy prog zgodnosci, niezaleznie od probek
-const CEIL = 0.72;
-const LIVE_MIN = 0.6; // antispoof i zywosc (0..1) z modeli w przegladarce
+// Prog zgodnosci: ujecia z rejestracji sa prawie identyczne (zebrane w 2 s), a inne swiatlo innego
+// dnia daje nizsze podobienstwo - stad zapas 0.25 i granice 0.52..0.62 (Human: 0.5 = ta sama osoba).
+const FLOOR = 0.52;
+const CEIL = 0.62;
+// Modele antispoof/liveness sa kapryszne (zywa twarz w slabym swietle potrafi miec 0.4, a zdjecie 0.54),
+// wiec odcinaja tylko oczywiste falszerstwa; przed zdjeciem chronia przede wszystkim polecenia
+// (mrugniecie + losowy ruch), ktorych zdjecie nie wykona.
+const LIVE_MIN = 0.25;
+const MAX_TEMPLATES = 24; // ujecia z rejestracji + nauczone z kolejnych wejsc
 const MAX_FAILS = 5; // potem twarz zablokowana na 15 min, zostaje haslo
 const FAIL_WINDOW = 15 * 60000;
 const CHALLENGE_MS = 90000;
@@ -53,7 +59,7 @@ export function selfSimilarity(list) {
 }
 
 /** Prog dla tej twarzy: troche ponizej zgodnosci probek miedzy soba, w granicach FLOOR..CEIL. */
-export const thresholdFor = (self) => Math.round(100 * Math.max(FLOOR, Math.min(CEIL, self - 0.12))) / 100;
+export const thresholdFor = (self) => Math.round(100 * Math.max(FLOOR, Math.min(CEIL, self - 0.25))) / 100;
 
 /** Wynik weryfikacji: mediana (po klatkach) najlepszego dopasowania do zarejestrowanych probek. */
 export function scoreAgainst(enrolled, probes) {
@@ -70,19 +76,50 @@ const cleanVec = (v) =>
 let record = null; // { descriptors, self, threshold, at }
 let loaded = null;
 const load = () => {
-  if (!loaded) loaded = snapshotRead(SNAP()).then((r) => (record = r && Array.isArray(r.descriptors) && r.descriptors.length ? r : null)).catch(() => null);
+  if (!loaded) {
+    loaded = snapshotRead(SNAP())
+      .then((r) => {
+        record = r && Array.isArray(r.descriptors) && r.descriptors.length ? r : null;
+        if (record) record.threshold = thresholdFor(record.self ?? 0.9); // prog zawsze wg aktualnych zasad
+        return record;
+      })
+      .catch(() => null);
+  }
   return loaded;
 };
 /** Do testow. */
 export function _reset() {
   record = null;
   loaded = null;
+  pending = null;
   challenges.clear();
   fails.length = 0;
 }
 export const isEnrolled = async () => (await load(), Boolean(record));
 
 const challenges = new Map(); // nonce -> { steps, until }
+// Ujecia z nieudanej proby twarza: gdy zaraz potem wlasciciel zaloguje sie haslem, staja sie
+// nowym wzorcem (inne swiatlo, okulary) - nastepnym razem twarz przejdzie.
+let pending = null;
+
+/** Dopisuje ujecia do wzorcow (najstarsze nauczone wypadaja, te z rejestracji zostaja). */
+async function learn(probes) {
+  if (!record || !probes?.length) return;
+  const base = record.descriptors.slice(0, record.enrolled || MIN_ENROLL);
+  const learned = [...record.descriptors.slice(base.length), ...probes].slice(-(MAX_TEMPLATES - base.length));
+  record.descriptors = [...base, ...learned];
+  record.enrolled = base.length;
+  await snapshotWrite(SNAP(), record).catch(() => {});
+}
+
+/** Wolane po udanym logowaniu haslem: ostatnia nieudana proba twarza (do 3 min) uczy wzorzec. */
+export async function learnFromPassword() {
+  const p = pending;
+  pending = null;
+  if (!p || Date.now() - p.at > 3 * 60000) return false;
+  await learn(p.probes);
+  return true;
+}
 const fails = [];
 const failCount = () => {
   const now = Date.now();
@@ -141,8 +178,14 @@ router.post('/api/lock/face', needDevice, async (req, res) => {
   // Klatki z jednego skanu musza pokazywac te sama osobe (nie podmieniona w trakcie).
   if (selfSimilarity(probes) < 0.45) return fail('Ujęcia nie pasują do siebie.');
   const score = scoreAgainst(record.descriptors, probes);
-  if (score < record.threshold) return fail('Twarz nie pasuje.', { score, threshold: record.threshold });
+  if (score < record.threshold) {
+    // Ta sama osoba w innym swietle zwykle ma >= 0.3; obca twarz nie zostanie nauczona bez hasla.
+    if (score >= 0.3) pending = { probes, at: Date.now() };
+    return fail('Twarz nie pasuje.', { score, threshold: record.threshold });
+  }
   fails.length = 0;
+  // Pewne rozpoznanie: ujecia z tego wejscia dopisane do wzorca (twarz "dojrzewa" ze swiatlem i pora dnia).
+  if (score >= record.threshold + 0.05) learn(probes.slice(0, 2));
   bus.publish('auth', 'owner.login', 'wlasciciel rozpoznany po twarzy', { level: 'ok' });
   res.json({ ok: true, score, threshold: record.threshold, session: issueSessionToken() });
 });
@@ -154,7 +197,8 @@ router.post('/api/lock/enroll', requireOwner, async (req, res) => {
   if (!(Number(b.real) >= LIVE_MIN) || !(Number(b.live) >= LIVE_MIN)) return res.status(400).json({ error: 'Rejestracja tylko z żywej twarzy przed kamerą.' });
   const self = selfSimilarity(list);
   if (self < 0.5) return res.status(400).json({ error: 'Ujęcia są niespójne (inne osoby albo złe światło). Spróbuj jeszcze raz.' });
-  record = { v: 1, descriptors: list, self: Math.round(self * 100) / 100, threshold: thresholdFor(self), at: Date.now() };
+  record = { v: 1, descriptors: list, enrolled: list.length, self: Math.round(self * 100) / 100, threshold: thresholdFor(self), at: Date.now() };
+  pending = null;
   loaded = Promise.resolve(record);
   await snapshotWrite(SNAP(), record);
   bus.publish('auth', 'face.enrolled', 'zarejestrowano twarz wlasciciela', { level: 'ok' });

@@ -69,9 +69,9 @@ test('podobienstwo jak w Human: ta sama osoba wysoko, inna nisko; prog z probek 
   assert.equal(F.similarity(ME, ME), 1);
   assert.ok(F.similarity(shot(ME), shot(ME)) > 0.75);
   assert.ok(F.similarity(shot(ME), shot(OTHER)) < 0.3);
-  assert.equal(F.thresholdFor(0.95), 0.72);
-  assert.equal(F.thresholdFor(0.6), 0.58);
-  assert.equal(F.thresholdFor(0.8), 0.68);
+  assert.equal(F.thresholdFor(0.95), 0.62);
+  assert.equal(F.thresholdFor(0.6), 0.52);
+  assert.equal(F.thresholdFor(0.8), 0.55);
   for (let i = 0; i < 20; i++) assert.ok(F.pickSteps().includes('mrugnij'));
 });
 
@@ -83,12 +83,12 @@ test('rejestracja i logowanie twarza: dobra twarz wchodzi, inna osoba, zdjecie i
   // Rejestracja wymaga sesji (po hasle), nie samego klucza urzadzenia.
   assert.equal((await call('POST', '/api/lock/enroll', device, {})).status, 403);
   const samples = Array.from({ length: 6 }, () => shot(ME));
-  assert.equal((await call('POST', '/api/lock/enroll', session, { descriptors: samples, real: 0.3, live: 0.9 })).status, 400, 'nie z ekranu/zdjecia');
+  assert.equal((await call('POST', '/api/lock/enroll', session, { descriptors: samples, real: 0.1, live: 0.9 })).status, 400, 'nie z ekranu/zdjecia');
   const mixed = [...samples.slice(0, 3), ...Array.from({ length: 3 }, () => shot(OTHER))];
   assert.equal((await call('POST', '/api/lock/enroll', session, { descriptors: mixed, real: 0.9, live: 0.9 })).status, 400, 'dwie osoby');
   const en = await call('POST', '/api/lock/enroll', session, { descriptors: samples, real: 0.95, live: 0.9 });
   assert.equal(en.status, 200, JSON.stringify(en.body));
-  assert.ok(en.body.threshold >= 0.58 && en.body.threshold <= 0.72);
+  assert.ok(en.body.threshold >= 0.52 && en.body.threshold <= 0.62);
 
   // Bez klucza urzadzenia nie ma nawet skanu (nowe urzadzenie loguje sie haslem).
   assert.equal((await call('POST', '/api/lock/challenge', null)).status, 401);
@@ -107,7 +107,7 @@ test('rejestracja i logowanie twarza: dobra twarz wchodzi, inna osoba, zdjecie i
   assert.equal(other.r.status, 403);
   assert.match(other.r.body.error, /nie pasuje/);
   assert.equal(other.r.body.session, undefined);
-  const photo = await attempt(Array.from({ length: 4 }, () => shot(ME)), { real: 0.2 });
+  const photo = await attempt(Array.from({ length: 4 }, () => shot(ME)), { real: 0.1 });
   assert.match(photo.r.body.error, /żywą twarz/, 'zdjecie wlasciciela przed kamera');
   const lazy = await attempt(Array.from({ length: 4 }, () => shot(ME)), { steps: [] });
   assert.match(lazy.r.body.error, /poleceń/, 'bez mrugniecia i obrotu glowy');
@@ -117,6 +117,31 @@ test('rejestracja i logowanie twarza: dobra twarz wchodzi, inna osoba, zdjecie i
   await attempt([shot(OTHER), shot(OTHER), shot(OTHER)]);
   assert.equal((await call('POST', '/api/lock/challenge', device)).status, 429);
   assert.equal((await call('GET', '/api/lock/status', device)).body.faceBlocked, true);
+});
+
+test('nauka: inne swiatlo nie pasuje, ale po hasle te ujecia staja sie wzorcem i nastepnym razem twarz wchodzi', async () => {
+  F._reset();
+  const device = A.issueToken();
+  const session = A.issueSessionToken();
+  await call('POST', '/api/lock/enroll', session, { descriptors: Array.from({ length: 6 }, () => shot(ME, 0.02)), real: 0.9, live: 0.9 });
+  // "Wieczorne swiatlo": ta sama osoba, ale wyraznie przesuniety odcisk.
+  const shift = ME.map((x, i) => (i % 3 === 0 ? x + 0.6 : x));
+  const evening = () => shot(shift, 0.02);
+  const tryFace = async () => {
+    const ch = (await call('POST', '/api/lock/challenge', device)).body;
+    return call('POST', '/api/lock/face', device, { nonce: ch.nonce, steps: ch.steps, real: 0.5, live: 0.5, descriptors: [evening(), evening(), evening()] });
+  };
+  const first = await tryFace();
+  assert.equal(first.status, 403, JSON.stringify(first.body));
+  assert.ok(first.body.score >= 0.3 && first.body.score < first.body.threshold, JSON.stringify(first.body));
+  assert.equal(await F.learnFromPassword(), true, 'haslo po nieudanej probie uczy wzorzec');
+  assert.equal(await F.learnFromPassword(), false, 'tylko raz');
+  const second = await tryFace();
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  // Obca twarz (podobienstwo < 0.3) nie trafia do nauki nawet po hasle.
+  const ch = (await call('POST', '/api/lock/challenge', device)).body;
+  await call('POST', '/api/lock/face', device, { nonce: ch.nonce, steps: ch.steps, real: 0.9, live: 0.9, descriptors: [shot(OTHER), shot(OTHER), shot(OTHER)] });
+  assert.equal(await F.learnFromPassword(), false);
 });
 
 test('usuniecie twarzy: tylko z sesji, potem logowanie twarza niemozliwe', async () => {

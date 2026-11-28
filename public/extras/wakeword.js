@@ -35,7 +35,8 @@
   };
   // Domyslnie wlaczone w aplikacji desktopowej (tam nie ma innego slowa budzacego),
   // w przegladarce zostaje wbudowane rozpoznawanie Chrome, chyba ze wlaczysz to recznie.
-  const wanted = () => get(KEY, D() ? '1' : '0') === '1';
+  // Na czas skanera twarzy nasluch (Vosk) stoi - mikrofon i procesor zostaja dla skanu.
+  const wanted = () => get(KEY, D() ? '1' : '0') === '1' && !document.body.classList.contains('fl-lock');
 
   const THR = 'jarvis.wakeThreshold';
   const threshold = () => Number(get(THR, String(window.WakeLogic?.DEFAULT_THRESHOLD ?? 0.8))) || 0.8;

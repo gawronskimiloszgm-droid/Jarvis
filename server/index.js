@@ -121,7 +121,7 @@ import { startUpkeep } from './core/upkeep.js';
 import { startTravelSchedulers } from './travel/scheduler.js';
 import edithRouter from './security/edith.js';
 import { extraRouters, SERVER_VERSION, MIN_DESKTOP_VERSION } from './extras/index.js';
-import facelock, { lockStatus } from './extras/facelock.js';
+import facelock, { lockStatus, learnFromPassword } from './extras/facelock.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -304,6 +304,8 @@ app.post('/api/login', (req, res) => {
     return res.status(401).json({ error: 'Nieprawidlowy uzytkownik lub haslo.' });
   }
   loginIp.reset(req.ip);
+  // Nieudana przed chwila proba twarza + poprawne haslo = to byl wlasciciel: twarz uczy sie tych ujec.
+  learnFromPassword().catch(() => {});
   bus.publish('auth', 'owner.login', 'wlasciciel zalogowany', { level: 'ok' });
   recordLogin(req);
   // token = klucz urzadzenia (30 dni), session = dostep teraz (blokada przy kazdym wejsciu)

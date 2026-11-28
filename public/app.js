@@ -1582,6 +1582,7 @@ function startGalaxy(cv) {
 
   const draw = () => {
     galaxyRaf = requestAnimationFrame(draw);
+    if (document.body.classList.contains('fl-lock')) return; // pod skanerem twarzy nic nie widac - oszczedzamy GPU
     const now = performance.now();
     const dt = Math.min(0.1, (now - lastT) / 1000);
     lastT = now;
@@ -1841,6 +1842,12 @@ function startCoreVisual(cv, seed = 42, theme = CORE_THEMES.jarvis) {
   const bloomCtx = bloomCv.getContext('2d');
 
   const draw = () => {
+    // Pod skanerem twarzy rdzenia nie widac, a rozmycia zabieraja karte graficzna rozpoznawaniu twarzy.
+    if (document.body.classList.contains('fl-lock')) {
+      lastT = performance.now();
+      raf = requestAnimationFrame(draw);
+      return;
+    }
     SCAN_BLUE = theme.blue;
     SCAN_ICE = theme.ice;
     SCAN_WHITE = theme.white;
