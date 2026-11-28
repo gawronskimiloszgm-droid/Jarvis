@@ -39,18 +39,20 @@
         const H = await import(HUMAN_URL);
         const human = new H.Human({
           modelBasePath: MODELS,
-          cacheSensitivity: 0,
+          // Siatka liczy sie w kazdej klatce, a ciezkie modele (odcisk, antyspoofing, zywosc) co kilkaset
+          // ms z pamieci biblioteki - zmierzone: 42 klatki/s zamiast 14.
+          cacheSensitivity: 0.7,
           debug: false,
-          filter: { enabled: true, equalization: true },
+          filter: { enabled: true, equalization: false },
           face: {
             enabled: true,
-            detector: { rotation: true, maxDetected: 2, return: false },
+            detector: { rotation: false, maxDetected: 2, return: false, skipFrames: 99, skipTime: 1500 },
             mesh: { enabled: true },
-            iris: { enabled: true },
-            description: { enabled: true },
+            iris: { enabled: false },
+            description: { enabled: true, skipFrames: 99, skipTime: 300 },
             emotion: { enabled: false },
-            antispoof: { enabled: true },
-            liveness: { enabled: true },
+            antispoof: { enabled: true, skipFrames: 99, skipTime: 400 },
+            liveness: { enabled: true, skipFrames: 99, skipTime: 400 },
           },
           body: { enabled: false },
           hand: { enabled: false },
@@ -60,8 +62,6 @@
         });
         onStep?.('Sieci neuronowe twarzy');
         await human.load();
-        onStep?.('Rozgrzewanie procesora graficznego');
-        await human.warmup().catch(() => {});
         return human;
       })().catch((e) => {
         humanP = null;
@@ -95,8 +95,8 @@
   .fl-root::before{content:'';position:absolute;inset:0;background:radial-gradient(ellipse at 50% 45%,rgba(20,90,120,.28),rgba(0,0,0,0) 60%),repeating-linear-gradient(0deg,rgba(80,220,255,.035) 0 1px,transparent 1px 4px);pointer-events:none}
   .fl-root::after{content:'';position:absolute;inset:0;background:radial-gradient(ellipse at center,transparent 55%,rgba(0,0,0,.75));pointer-events:none}
   .fl-cv{position:absolute;inset:0;width:100%;height:100%;z-index:1}
-  .fl-video{position:absolute;z-index:0;border-radius:50%;object-fit:cover;transform:scaleX(-1);filter:grayscale(1) sepia(1) hue-rotate(150deg) saturate(2.2) brightness(.78) contrast(1.25);opacity:0;transition:opacity .8s}
-  .fl-video.on{opacity:.9}
+  .fl-video{position:absolute;z-index:0;border-radius:50%;object-fit:cover;transform:scaleX(-1);filter:grayscale(.85) sepia(.35) hue-rotate(150deg) saturate(1.4) brightness(.85) contrast(1.12);opacity:0;transition:opacity .8s}
+  .fl-video.on{opacity:.95}
   .fl-top{position:absolute;top:22px;left:0;right:0;text-align:center;letter-spacing:6px;font-size:12px;color:#5fd8f5;z-index:2}
   .fl-top b{display:block;font-size:11px;letter-spacing:4px;color:#2f8fb0;margin-top:6px;font-weight:400}
   .fl-bottom{position:absolute;left:0;right:0;bottom:7vh;text-align:center;z-index:2;padding:0 16px}
@@ -317,12 +317,37 @@
       // Siatka twarzy: punkty zapalaja sie, gdy mija je promien; kontury jako linie.
       const f = S.face;
       if (f && f.mesh?.length && S.vw) {
-        const pts = f.mesh.map(([x, y]) => mapPt(x, y, g));
+        // Wygladzanie: punkty doganiaja wynik detekcji w ~40 ms, rysowane w kazdej klatce ekranu.
+        const target = f.mesh.map(([x, y]) => mapPt(x, y, g));
+        const k = 1 - Math.exp(-dt * 30);
+        if (!S.smooth || S.smooth.length !== target.length) S.smooth = target.map((p) => [...p]);
+        else S.smooth.forEach((p, i) => {
+          p[0] += (target[i][0] - p[0]) * k;
+          p[1] += (target[i][1] - p[1]) * k;
+        });
+        const pts = S.smooth;
         ctx.save();
         ctx.beginPath();
         ctx.arc(g.cx, g.cy, R, 0, Math.PI * 2);
         ctx.clip();
         ctx.globalCompositeOperation = 'lighter';
+        // Delikatna siatka trojkatow (jak hologram), potem wyrazne kontury.
+        const tri = S.tri;
+        if (tri?.length) {
+          ctx.beginPath();
+          for (let i = 0; i + 2 < tri.length; i += 3) {
+            const a = pts[tri[i]], b = pts[tri[i + 1]], c = pts[tri[i + 2]];
+            if (!a || !b || !c) continue;
+            ctx.moveTo(a[0], a[1]);
+            ctx.lineTo(b[0], b[1]);
+            ctx.lineTo(c[0], c[1]);
+          }
+          ctx.strokeStyle = C(0.13);
+          ctx.lineWidth = 0.6;
+          ctx.stroke();
+        }
+        ctx.shadowColor = C(1);
+        ctx.shadowBlur = 6;
         CONTOURS.forEach((c) => {
           ctx.beginPath();
           c.forEach((idx, i) => {
@@ -331,25 +356,28 @@
             if (i) ctx.lineTo(p[0], p[1]);
             else ctx.moveTo(p[0], p[1]);
           });
-          ctx.strokeStyle = C(0.55);
-          ctx.lineWidth = 1.1;
+          ctx.strokeStyle = C(0.75);
+          ctx.lineWidth = 1.2;
           ctx.stroke();
         });
+        ctx.shadowBlur = 0;
+        // Punkty zapalaja sie tylko tam, gdzie wlasnie przechodzi promien.
         for (let i = 0; i < pts.length; i += 1) {
           const [x, y] = pts[i];
-          const near = Math.max(0, 1 - Math.abs(y - (S.beamY || 0)) / 22);
-          ctx.fillStyle = near > 0.05 ? W(0.35 + near * 0.65) : C(0.32);
-          ctx.fillRect(x - 0.9 - near, y - 0.9 - near, 1.8 + near * 2, 1.8 + near * 2);
+          const near = Math.max(0, 1 - Math.abs(y - (S.beamY || 0)) / 26);
+          if (near < 0.05) continue;
+          ctx.fillStyle = W(0.3 + near * 0.7);
+          ctx.fillRect(x - 0.8 - near, y - 0.8 - near, 1.6 + near * 2, 1.6 + near * 2);
         }
         ctx.restore();
         // Celownik na twarzy (narozniki zbiegaja sie do ramki twarzy).
-        const [bx, by, bw, bh] = f.box || [0, 0, 0, 0];
-        const a = mapPt(bx, by, g);
-        const b = mapPt(bx + bw, by + bh, g);
-        const x0 = Math.min(a[0], b[0]);
-        const x1 = Math.max(a[0], b[0]);
-        const y0 = Math.min(a[1], b[1]);
-        const y1 = Math.max(a[1], b[1]);
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+        for (const [x, y] of pts) {
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+        }
         const pad = 10 + Math.sin(t * 5) * 3;
         const L = Math.min(26, (x1 - x0) * 0.2);
         ctx.strokeStyle = W(0.9);
@@ -468,126 +496,129 @@
       ov.video.classList.remove('on');
       ov.S.vw = 0;
       ov.S.face = null;
+      ov.S.smooth = null;
     };
   }
 
+  // Otwarcie oka z siatki: odleglosc powieki gornej od dolnej do szerokosci oka.
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  function eyeOpen(m) {
+    const l = dist(m[159], m[145]) / (dist(m[33], m[133]) || 1);
+    const r = dist(m[386], m[374]) / (dist(m[263], m[362]) || 1);
+    return (l + r) / 2;
+  }
+  // Otwarcie ust jak w Human (procent wysokosci twarzy).
+  const mouthPct = (m) => (500 * Math.abs(m[13][1] - m[14][1])) / (Math.abs(m[10][1] - m[152][1]) || 1);
+
   /**
-   * Petla skanu. need: lista polecen (mrugnij/obrot/usta); collect: ile ujec twarzy zebrac;
-   * frames(face) - czy klatka nadaje sie do odcisku (domyslnie: twarz na wprost).
+   * Petla skanu. need: polecenia (mrugnij/obrot/usta) - zaliczane w dowolnej kolejnosci;
+   * collect: ile roznych ujec twarzy zebrac; frames(face, yaw, pitch) - czy klatka nadaje sie do
+   * odcisku (domyslnie: twarz mniej wiecej na wprost).
    * Zwraca { descriptors, real, live, steps } albo rzuca blad z czytelnym komunikatem.
    */
   async function scanLoop(ov, human, { need, collect, frames, onStepLabel }) {
     const S = ov.S;
     const done = new Set();
     const descs = [];
+    const seen = new Set();
     const reals = [];
     const lives = [];
-    let lastGrab = 0;
-    let blinkStart = 0;
+    const opens = []; // ostatnie otwarcia oczu (linia bazowa tej osoby)
+    let blinkAt = 0;
     let turned = false;
-    let mouthOpen = false;
+    let mouthWide = false;
+    let lastSpoofT = -1;
     const t0 = performance.now();
-    S.steps = need.map((k, i) => ({ key: k, label: STEP_TEXT[k][0], state: i ? 'wait' : 'now' }));
+    S.steps = need.map((k) => ({ key: k, label: STEP_TEXT[k][0], state: 'now' }));
     const current = () => need.find((k) => !done.has(k));
     const showStep = () => {
       const c = current();
       S.steps.forEach((s) => (s.state = done.has(s.key) ? 'ok' : s.key === c ? 'now' : 'wait'));
       if (c) ov.say(...(onStepLabel?.(c) || STEP_TEXT[c]));
     };
+    const pass = (k) => {
+      if (!need.includes(k) || done.has(k)) return;
+      done.add(k);
+      sfx('tap');
+      showStep();
+    };
     showStep();
     while (performance.now() - t0 < SCAN_MS) {
       if (!S.vw) throw new Error('Kamera została wyłączona.');
       const res = await human.detect(ov.video);
       const faces = res.face || [];
-      S.faces = faces.length;
       const f = faces[0] || null;
       S.face = f;
       if (faces.length > 1) {
         S.warn = 'WYKRYTO WIĘCEJ NIŻ JEDNĄ TWARZ';
         continue;
       }
-      if (!f) {
+      if (!f || !f.mesh?.length) {
         S.warn = '';
-        ov.say('SZUKAM TWARZY', 'Spójrz w obiektyw');
-        S.readouts = {};
-        await sleep(30);
+        if (!current()) ov.say('SZUKAM TWARZY', 'Spójrz w obiektyw');
+        await sleep(16);
         continue;
       }
-      const size = (f.box?.[2] || 0) / S.vw;
+      const m = f.mesh;
       const ang = f.rotation?.angle || {};
       const yaw = ang.yaw || 0;
       const pitch = ang.pitch || 0;
-      if (typeof f.real === 'number') reals.push(f.real);
-      if (typeof f.live === 'number') lives.push(f.live);
-      const realM = median(reals.slice(-12));
-      const liveM = median(lives.slice(-12));
+      // Antyspoofing i zywosc licza sie co kilkaset ms (pamiec biblioteki) - nowa wartosc tylko gdy sie zmienila.
+      const spoofT = `${f.real}|${f.live}`;
+      if (typeof f.real === 'number' && spoofT !== lastSpoofT) {
+        reals.push(f.real);
+        lives.push(f.live ?? 0);
+        lastSpoofT = spoofT;
+      }
+      const realM = median(reals);
+      const liveM = median(lives);
+      const size = (f.box?.[2] || 0) / S.vw;
+      S.warn = size < 0.14 ? 'PODEJDŹ BLIŻEJ' : size > 0.85 ? 'ODSUŃ SIĘ OD KAMERY' : reals.length >= 4 && (realM < LIVE_MIN || liveM < LIVE_MIN) ? 'SŁABY ANTYSPOOFING · WIĘCEJ ŚWIATŁA NA TWARZ' : '';
+
+      // Mrugniecie: oczy ponizej 60% Twojego zwyklego otwarcia i z powrotem (wykrywane w kazdej klatce).
+      const eo = eyeOpen(m);
+      const base = opens.length >= 5 ? median(opens) : eo;
+      const closed = eo < base * 0.6;
+      if (!closed) {
+        opens.push(eo);
+        if (opens.length > 30) opens.shift();
+      }
+      const now = performance.now();
+      if (closed && opens.length >= 5 && !blinkAt) blinkAt = now;
+      if (!closed && blinkAt) {
+        if (now - blinkAt < 1200 && eo > base * 0.8) pass('mrugnij');
+        if (eo > base * 0.8 || now - blinkAt > 1200) blinkAt = 0;
+      }
+      if (Math.abs(yaw) > 0.26) turned = true;
+      if (turned && Math.abs(yaw) < 0.16) pass('obrot');
+      const mp = mouthPct(m);
+      if (mp > 18) mouthWide = true;
+      if (mouthWide && mp < 9) pass('usta');
+
+      // Ujecia do odcisku: rozne (biblioteka liczy odcisk co ~300 ms), bez mrugniecia, pewna twarz.
+      const okFrame = frames ? frames(f, yaw, pitch) : Math.abs(yaw) < 0.3 && Math.abs(pitch) < 0.32;
+      const key = f.embedding?.length ? `${f.embedding[0]}|${f.embedding[7]}|${f.embedding[300]}` : '';
+      if (okFrame && !closed && !blinkAt && key && !seen.has(key) && (f.faceScore || f.score || 0) > 0.55 && descs.length < collect && size >= 0.14) {
+        seen.add(key);
+        descs.push(Array.from(f.embedding));
+      }
       S.readouts = {
-        'PUNKTY SIATKI': [String(f.mesh?.length || 0)],
+        'PUNKTY SIATKI': [String(m.length)],
         'PEWNOŚĆ': [`${Math.round((f.faceScore || f.score || 0) * 100)}%`],
-        ANTYSPOOFING: [`${Math.round(realM * 100)}%`, reals.length > 5 ? (realM >= LIVE_MIN ? 'ok' : 'bad') : ''],
-        'ŻYWOŚĆ': [`${Math.round(liveM * 100)}%`, lives.length > 5 ? (liveM >= LIVE_MIN ? 'ok' : 'bad') : ''],
+        ANTYSPOOFING: [reals.length ? `${Math.round(realM * 100)}%` : '…', reals.length >= 3 ? (realM >= LIVE_MIN ? 'ok' : 'bad') : ''],
+        'ŻYWOŚĆ': [lives.length ? `${Math.round(liveM * 100)}%` : '…', lives.length >= 3 ? (liveM >= LIVE_MIN ? 'ok' : 'bad') : ''],
         'KĄT': [`${Math.round((yaw * 180) / Math.PI)}° / ${Math.round((pitch * 180) / Math.PI)}°`],
-        'ODLEGŁOŚĆ': [f.distance ? `${Math.round(f.distance * 100)} cm` : '—'],
+        OCZY: [`${Math.round((eo / (base || 1)) * 100)}%`, closed ? 'ok' : ''],
         UJĘCIA: [`${descs.length}/${collect}`, descs.length >= collect ? 'ok' : ''],
       };
-      if (size < 0.16) {
-        S.warn = 'PODEJDŹ BLIŻEJ';
-        continue;
-      }
-      if (size > 0.8) {
-        S.warn = 'ODSUŃ SIĘ OD KAMERY';
-        continue;
-      }
-      S.warn = reals.length > 8 && (realM < LIVE_MIN || liveM < LIVE_MIN) ? 'ANTYSPOOFING: TO NIE WYGLĄDA NA ŻYWĄ TWARZ' : '';
-
-      // Polecenia.
-      const gest = (res.gesture || []).map((x) => x.gesture);
-      const c = current();
-      const blinking = gest.includes('blink left eye') && gest.includes('blink right eye');
-      if (c === 'mrugnij') {
-        if (blinking && !blinkStart) blinkStart = performance.now();
-        if (!blinking && blinkStart) {
-          const d = performance.now() - blinkStart;
-          blinkStart = 0;
-          if (d > 30 && d < 900) {
-            done.add('mrugnij');
-            sfx('tap');
-            showStep();
-          }
-        }
-      } else if (c === 'obrot') {
-        if (Math.abs(yaw) > 0.33) turned = true;
-        if (turned && Math.abs(yaw) < 0.14) {
-          done.add('obrot');
-          sfx('tap');
-          showStep();
-        }
-      } else if (c === 'usta') {
-        const open = gest.map((x) => /^mouth (\d+)% open$/.exec(x)).filter(Boolean).map((m) => Number(m[1]));
-        if (open.some((v) => v >= 28)) mouthOpen = true;
-        if (mouthOpen && !open.some((v) => v >= 12)) {
-          done.add('usta');
-          sfx('tap');
-          showStep();
-        }
-      }
-
-      // Ujecia do odcisku: tylko pewne klatki, z odstepem, bez mrugniecia.
-      const okFrame = frames ? frames(f, yaw, pitch) : Math.abs(yaw) < 0.22 && Math.abs(pitch) < 0.25;
-      const now = performance.now();
-      if (okFrame && !blinking && f.embedding?.length && (f.faceScore || f.score || 0) > 0.6 && now - lastGrab > 220 && descs.length < collect) {
-        descs.push(Array.from(f.embedding));
-        lastGrab = now;
-      }
       S.progress = (done.size + Math.min(1, descs.length / collect)) / (need.length + 1);
-      if (!current() && descs.length >= collect && reals.length > 5) {
-        if (realM < LIVE_MIN || liveM < LIVE_MIN) continue; // czekamy dalej - moze swiatlo sie poprawi
+      if (!current() && descs.length >= collect && reals.length >= 3 && realM >= LIVE_MIN && liveM >= LIVE_MIN) {
         return { descriptors: descs, real: Math.round(realM * 100) / 100, live: Math.round(liveM * 100) / 100, steps: [...done] };
       }
-      if (!current() && descs.length < collect) ov.say('PATRZ W OBIEKTYW', 'Zbieram ujęcia twarzy');
+      if (!current()) ov.say('PATRZ W OBIEKTYW', descs.length < collect ? 'Zbieram ujęcia twarzy' : 'Sprawdzam, czy to żywa twarz');
     }
-    if (reals.length > 8 && (median(reals) < LIVE_MIN || median(lives) < LIVE_MIN)) throw new Error('Nie potwierdzono żywej twarzy (zdjęcie albo ekran?). Popraw światło albo użyj hasła.');
-    throw new Error('Nie udało się dokończyć skanu w czasie.');
+    if (reals.length >= 4 && (median(reals) < LIVE_MIN || median(lives) < LIVE_MIN)) throw new Error(`Antyspoofing ${Math.round(median(reals) * 100)}%, żywość ${Math.round(median(lives) * 100)}% (potrzeba ${LIVE_MIN * 100}%). Więcej światła na twarz albo użyj hasła.`);
+    throw new Error(current() ? `Nie wykryto: ${STEP_TEXT[current()][0].toLowerCase()}.` : 'Nie udało się zebrać ujęć twarzy.');
   }
 
   async function api(path, body, token) {
@@ -628,7 +659,7 @@
     });
     if (lastLine) lastLine[1] = true;
     ov.S.progress = 0;
-    await sleep(250);
+    ov.S.tri = human.faceTriangulation;
     ov.S.loading = [];
     return human;
   }
@@ -677,14 +708,22 @@
 
   async function faceUnlock(ov, device) {
     await visible();
-    const human = await bootLines(ov);
-    const ch = await api('/api/lock/challenge', {}, device);
-    ov.say('KAMERA', 'Uruchamiam skaner');
-    const stop = await startCamera(ov);
+    // Modele, wyzwanie od serwera i kamera rownolegle - skaner rusza, gdy wszystkie trzy gotowe.
+    const camP = startCamera(ov);
+    let stop = () => {};
+    camP.then((s) => (stop = s)).catch(() => {});
+    let human;
+    let ch;
+    try {
+      [human, ch] = await Promise.all([bootLines(ov), api('/api/lock/challenge', {}, device), camP]);
+    } catch (e) {
+      await camP.then((s) => s()).catch(() => {});
+      throw e;
+    }
     sfx('wake');
     try {
       ov.setMode('scan');
-      const got = await scanLoop(ov, human, { need: ch.steps, collect: 4 });
+      const got = await scanLoop(ov, human, { need: ch.steps, collect: 3 });
       ov.setMode('verify');
       ov.S.steps.forEach((s) => (s.state = 'ok'));
       ov.say('WERYFIKACJA TOŻSAMOŚCI', 'Porównuję odcisk twarzy');
@@ -756,28 +795,23 @@
   /** Rejestracja twarzy w podanej nakladce. */
   async function enrollIn(ov, session) {
     await visible();
-    const human = await bootLines(ov);
-    ov.say('KAMERA', 'Uruchamiam skaner');
-    const stop = await startCamera(ov);
+    const camP = startCamera(ov);
+    let human;
+    let stop;
+    try {
+      [human, stop] = await Promise.all([bootLines(ov), camP]);
+    } catch (e) {
+      await camP.then((s) => s()).catch(() => {});
+      throw e;
+    }
     sfx('wake');
     try {
       ov.setMode('scan');
-      // Najpierw na wprost (5 ujec) z mrugnieciem, potem lekko z boku (3 ujecia).
-      const front = await scanLoop(ov, human, { need: ['mrugnij'], collect: 5 });
-      ov.say('LEKKO W BOK', 'Powoli obracaj głowę lekko w lewo i w prawo');
-      const side = await scanLoop(ov, human, {
-        need: ['obrot'],
-        collect: 3,
-        frames: (f, yaw, pitch) => Math.abs(yaw) > 0.1 && Math.abs(yaw) < 0.32 && Math.abs(pitch) < 0.3,
-        onStepLabel: () => ['LEKKO W BOK', 'Powoli obracaj głowę w lewo i w prawo, potem wróć'],
-      });
+      // Jeden przebieg: mrugniecie i obrot glowy, 6 ujec na wprost i lekko z boku.
+      const got = await scanLoop(ov, human, { need: ['mrugnij', 'obrot'], collect: 6 });
       ov.setMode('verify');
       ov.say('ZAPISUJĘ ODCISK TWARZY', 'Na serwerze zostaje tylko odcisk, bez zdjęcia');
-      const r = await api(
-        '/api/lock/enroll',
-        { descriptors: [...front.descriptors, ...side.descriptors], real: Math.min(front.real, side.real), live: Math.min(front.live, side.live) },
-        session,
-      );
+      const r = await api('/api/lock/enroll', { descriptors: got.descriptors, real: got.real, live: got.live }, session);
       ov.S.readouts['PRÓG ZGODNOŚCI'] = [`${Math.round(r.threshold * 100)}%`, 'ok'];
       await granted(ov, `Twarz zarejestrowana (${r.samples} ujęć).`);
       return true;
@@ -801,6 +835,13 @@
     } finally {
       await ov.close();
     }
+  }
+
+  // Modele wczytujemy w tle od razu po starcie strony (zanim skończy się animacja startowa).
+  try {
+    if (localStorage.getItem('jarvis.token') && navigator.mediaDevices?.getUserMedia) setTimeout(() => loadHuman().catch(() => {}), 50);
+  } catch {
+    /* brak localStorage */
   }
 
   window.JarvisFaceLock = { gate, enroll, _scan: { median } };
