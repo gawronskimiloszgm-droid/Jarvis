@@ -51,7 +51,7 @@ test('badanie: zapytania bez modelu, dwie rownolegle polowy (dane i wnioski), zd
   const steps = [];
   const partials = [];
   const board = await B.research('gogle VR', { onStep: (s) => steps.push(s), onPartial: (b) => partials.push(b.karty.length), deps: DEPS() });
-  assert.deepEqual(steps, ['Szukam w sieci (3 zapytania)', 'Czytam 3 strony', 'Układam wyniki w karty']);
+  assert.deepEqual(steps, ['Szukam w sieci', 'Czytam 3 strony', 'Układam wyniki w karty']);
   assert.equal(board.tytul, 'Gogle VR');
   assert.deepEqual(board.zrodla.map((z) => z.url), SOURCES.map((s) => s.url), 'strona o gitarze pominieta');
   assert.deepEqual(board.karty.map((c) => c.typ), ['wykres', 'liczba', 'obraz', 'teza'], 'teza z polowy danych odrzucona, tylko jedno zdjecie na temat');
@@ -104,6 +104,28 @@ test('wyszukiwarka nie na temat: model doprecyzowuje zapytania, a gdy nic nie pa
   assert.ok(board.zrodla.every((z) => z.url.startsWith('https://asg.pl/')), JSON.stringify(board.zrodla));
   // Nic na temat nawet po doprecyzowaniu: zadnej tablicy z obcych stron.
   await assert.rejects(B.research('tuning replik ASG', { deps: { ...deps, searchWeb: async () => OFF } }), /Nie znalazłem stron na temat/);
+});
+
+test('wyniki z Google (tytul = domena): trafnosc po tresci strony, tytul i zdjecie ze strony, jedno zapytanie gdy wystarczy', async () => {
+  const asked = [];
+  const G = (host) => ({ title: host, url: `https://${host}/a`, snippet: '', engine: 'google' });
+  const PAGES = {
+    'https://wiki.pl/a': { text: 'Silnik elektryczny zamienia energie elektryczna na ruch. Silniki elektryczne maja sprawnosc 90%.', title: 'Silnik elektryczny – Wikipedia', image: 'https://wiki.pl/silnik.jpg' },
+    'https://auto.pl/a': { text: 'Elektryczne silniki w autach: moment obrotowy od zera.', title: 'Jak dziala silnik elektryczny w aucie', image: 'https://auto.pl/foto.jpg' },
+    'https://moto.pl/a': { text: 'Silniki elektryczne a spalinowe - porownanie kosztow.', title: 'Porownanie', image: '' },
+    'https://kuchnia.pl/a': { text: 'Przepis na sernik z rodzynkami.', title: 'Sernik', image: 'https://kuchnia.pl/sernik.jpg' },
+  };
+  const board = await B.research('silniki elektryczne', {
+    deps: DEPS({
+      searchWeb: async (q) => (asked.push(q), [G('wiki.pl'), G('auto.pl'), G('moto.pl'), G('kuchnia.pl')]),
+      fetchPage: async (url) => ({ ...PAGES[url], text: PAGES[url].text.padEnd(400, ' .') }),
+      images: async () => [],
+      generate: async (prompt, schema) => (schema === B.DATA_SCHEMA ? { karty: [] } : { tytul: 'Silniki', streszczenie: 'S', karty: [{ typ: 'teza', tytul: 'W', tekst: 'x', zrodlo: 1 }] }),
+    }),
+  });
+  assert.deepEqual(asked, ['silniki elektryczne'], 'cztery strony z pierwszego zapytania wystarczaja');
+  assert.deepEqual(board.zrodla.map((z) => z.title), ['Silnik elektryczny – Wikipedia', 'Jak dziala silnik elektryczny w aucie', 'Porownanie'], 'strona o serniku odpada');
+  assert.deepEqual(board.karty.filter((c) => c.typ === 'obraz').map((c) => c.url), ['https://wiki.pl/silnik.jpg', 'https://auto.pl/foto.jpg']);
 });
 
 test('narzedzia glosowe', async () => {

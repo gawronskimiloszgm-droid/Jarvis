@@ -8,7 +8,7 @@ import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import { requireOwner } from '../core/auth.js';
 import { withModel } from '../core/geminiChain.js';
 import * as memory from '../memory/memory.js';
-import { searchWeb, fetchPageText } from '../connect/websearch.js';
+import { searchWeb, fetchPage } from '../connect/websearch.js';
 import { imagesFromBing, isStockPhoto } from './studio.js';
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
@@ -197,7 +197,7 @@ export async function research(topic, { onStep = () => {}, onPartial = () => {},
   if (!t) throw new Error('Podaj temat do zbadania.');
   const gen = deps.generate || generateJson;
   const search = deps.searchWeb || searchWeb;
-  const fetchText = deps.fetchPageText || fetchPageText;
+  const read = deps.fetchPage || (deps.fetchPageText ? async (u, n) => ({ text: await deps.fetchPageText(u, n), title: '', image: '' }) : fetchPage);
   const findImages = deps.images || images;
   const genMs = deps.genMs || GEN_MS;
 
@@ -207,19 +207,22 @@ export async function research(topic, { onStep = () => {}, onPartial = () => {},
   const byUrl = new Map();
   let seen = 0; // ile wynikow w ogole przyszlo (takze nie na temat)
   // Na przemian z kazdego zapytania (rozne strony zamiast pieciu wynikow jednego), tylko trafne.
+  // Wynik z Google ma za tytul sama domene, wiec jego trafnosc ocenia dopiero tresc strony.
   const collect = async (queries) => {
-    const lists = await Promise.all(queries.map((q) => search(q, 6).catch(() => [])));
+    const lists = await Promise.all(queries.map((q) => search(q, 8).catch(() => [])));
     seen += lists.reduce((n, l) => n + l.length, 0);
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 8; i++) {
       for (const l of lists) {
         const r = l[i];
-        if (r?.url && !byUrl.has(r.url) && isRelevant(`${r.title} ${r.snippet} ${r.url}`, keys, need)) byUrl.set(r.url, r);
+        if (r?.url && !byUrl.has(r.url) && (r.engine === 'google' || isRelevant(`${r.title} ${r.snippet} ${r.url}`, keys, need))) byUrl.set(r.url, r);
       }
     }
   };
-  const queries = queriesFor(t);
-  onStep(`Szukam w sieci (${pl(queries.length, 'zapytanie', 'zapytania', 'zapytań')})`);
-  await collect(queries);
+  // Najpierw sam temat; kolejne zapytania tylko gdy malo stron (kazde zapytanie to wywolanie limitu Google).
+  const [first, ...more] = queriesFor(t);
+  onStep('Szukam w sieci');
+  await collect([first]);
+  if (byUrl.size < 4) await collect(more);
   // Wyszukiwarka dala strony o czyms innym (np. "tuning" gitar zamiast replik ASG): model doprecyzowuje.
   if (byUrl.size < 3) {
     onStep('Doprecyzowuję wyszukiwanie');
@@ -237,15 +240,23 @@ export async function research(topic, { onStep = () => {}, onPartial = () => {},
     }
   }
   const found = [...byUrl.values()].slice(0, PAGES);
-  if (!found.length && !seen) throw new Error('Wyszukiwarki teraz nie odpowiadają (blokują zapytania). Spróbuj za chwilę.');
-  if (!found.length) throw new Error(`Nie znalazłem stron na temat „${t}” (wyszukiwarka zwracała strony o czymś innym). Spróbuj nazwać temat inaczej.`);
+  if (!found.length && !seen) throw new Error('Wyszukiwarki teraz nie odpowiadają (blokują zapytania albo skończył się dzienny limit). Spróbuj za chwilę.');
+  if (!found.length) throw new Error(`Nie znalazłem stron na temat „${t}” (wyniki: ${seen}, żaden na temat). Spróbuj nazwać temat inaczej.`);
 
   onStep(`Czytam ${pl(found.length, 'stronę', 'strony', 'stron')}`);
-  const texts = await Promise.all(found.map((r) => within(fetchText(r.url, PAGE_CHARS).catch(() => ''), READ_MS, '')));
+  const NONE = { text: '', title: '', image: '' };
+  const pages = await Promise.all(found.map((r) => within(read(r.url, PAGE_CHARS).catch(() => NONE), READ_MS, NONE)));
   const sources = found
-    .map((r, i) => ({ title: str(r.title, 140), url: r.url, text: texts[i] && texts[i].length > 300 ? texts[i] : str(r.snippet, 400) }))
+    .map((r, i) => {
+      const pg = pages[i] || NONE;
+      const own = pg.text && pg.text.length > 300;
+      return { title: str(r.engine === 'google' && pg.title ? pg.title : r.title, 140), url: r.url, text: own ? pg.text : str(r.snippet, 400), image: own ? pg.image : '' };
+    })
     .filter((s) => s.text.length > 60 && isRelevant(`${s.title} ${s.text}`, keys, need));
-  if (!sources.length) throw new Error(`Przeczytane strony nie dotyczyły tematu „${t}”. Spróbuj nazwać temat inaczej.`);
+  if (!sources.length) throw new Error(`Przeczytane strony nie dotyczyły tematu „${t}” (przeczytane: ${pages.filter((x) => x?.text).length} z ${found.length}). Spróbuj nazwać temat inaczej.`);
+  // Zdjecia ze stron, ktore Jarvis przeczytal (na temat z definicji), przed tymi z wyszukiwarki obrazow.
+  const pageImgs = [];
+  for (const s of sources) if (s.image && !pageImgs.some((x) => x.url === s.image)) pageImgs.push({ url: s.image, title: s.title, fromPage: true });
 
   onStep('Układam wyniki w karty');
   const listing = sources.map((s, i) => `[${i + 1}] ${s.title} (${s.url})\n${s.text}`).join('\n\n');
@@ -299,7 +310,9 @@ export async function research(topic, { onStep = () => {}, onPartial = () => {},
     }
   };
   // Tylko zdjecia, ktorych opis pasuje do tematu (jak przy stronach).
-  imgsP = imgsP.then((x) => x.filter((im, i) => isRelevant(`${im.title} ${im.url}`, keys, need) && x.findIndex((o) => o.title === im.title) === i)).catch(() => []);
+  imgsP = imgsP
+    .catch(() => [])
+    .then((x) => [...pageImgs, ...x.filter((im, i) => isRelevant(`${im.title} ${im.url}`, keys, need) && x.findIndex((o) => o.title === im.title) === i)].slice(0, 4));
   imgsP.then((x) => (imgs = x));
   await Promise.race([dataP.then(partial), textP.then(partial)]);
   await Promise.all([dataP, textP]);

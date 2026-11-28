@@ -107,6 +107,7 @@ async function googleViaGemini(query, limit) {
   }
   const r = await genai(`Wyszukaj w Google: ${query}
 Napisz w kilku zdaniach, co podaje kazde ze znalezionych zrodel.`);
+  const answer = String(r.text || '');
   const gm = r.candidates?.[0]?.groundingMetadata || {};
   const chunks = (gm.groundingChunks || []).map((c) => c.web).filter((w) => w?.uri);
   // Fragment odpowiedzi oparty na danym zrodle sluzy jako jego opis.
@@ -116,7 +117,8 @@ Napisz w kilku zdaniach, co podaje kazde ze znalezionych zrodel.`);
   const urls = await Promise.all(picked.map((w) => unredirect(w.uri)));
   const out = [];
   picked.forEach((w, i) => {
-    if (/^https?:\/\//.test(urls[i]) && !out.some((o) => o.url === urls[i])) out.push({ title: String(w.title || new URL(urls[i]).hostname), url: urls[i], snippet: notes[i].join(' ').slice(0, 400) });
+    // Tytul od Google to zwykle sama domena; prawdziwy tytul i trafnosc ocenia sie po przeczytaniu strony.
+    if (/^https?:\/\//.test(urls[i]) && !out.some((o) => o.url === urls[i])) out.push({ title: String(w.title || new URL(urls[i]).hostname), url: urls[i], snippet: (notes[i].join(' ') || answer).slice(0, 400), engine: 'google' });
   });
   return out;
 }
@@ -157,32 +159,46 @@ export async function searchWeb(query, limit = 6) {
 // a nie tylko odeslac do listy linkow. To roznica miedzy "zobacz na
 // ekranie" (bezuzyteczne z brudnymi rekami) a konkretna odpowiedzia.
 export async function fetchPageText(url, maxChars = 3000) {
+  return (await fetchPage(url, maxChars)).text;
+}
+
+const absolute = (src, base) => {
+  try {
+    return new URL(src, base).href;
+  } catch {
+    return '';
+  }
+};
+
+/** Tresc strony razem z jej tytulem i glownym zdjeciem (og:image), jesli to nie logo. */
+export async function fetchPage(url, maxChars = 3000) {
+  const empty = { text: '', title: '', image: '' };
   const ctrl = new AbortController();
   const timeout = setTimeout(() => ctrl.abort(), 6000);
   try {
-    const res = await fetch(url, {
-      signal: ctrl.signal,
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36',
-      },
-    });
-    if (!res.ok) return '';
+    // Sam User-Agent przegladarki bez reszty naglowkow Wikipedia uznaje za bota (429); pelne naglowki
+    // przechodza, a gdy strona i tak odmowi, jeszcze raz uczciwie podpisanym zapytaniem.
+    let res = await fetch(url, { signal: ctrl.signal, headers: { ...SEARCH_HEADERS, Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' } });
+    if (res.status === 403 || res.status === 429) res = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': 'Mozilla/5.0 (compatible; JarvisAssistant/1.0; personal research)', Accept: 'text/html' } });
+    if (!res.ok) return empty;
     const type = res.headers.get('content-type') || '';
-    if (!type.includes('text/html')) return '';
+    if (!type.includes('text/html')) return empty;
 
     const html = await res.text();
     const $ = cheerio.load(html);
+    const title = ($('meta[property="og:title"]').attr('content') || $('title').first().text() || '').replace(/\s+/g, ' ').trim();
+    const og = $('meta[property="og:image"]').attr('content') || $('meta[name="twitter:image"]').attr('content') || '';
+    const image = og && !/logo|icon|favicon|placeholder|default[-_]?(og|share)|brand/i.test(og) ? absolute(og, res.url || url) : '';
     $('script, style, nav, header, footer, noscript, iframe, svg, form').remove();
 
-    const root = $('article').first().length ? $('article').first() : $('body');
+    const root = [$('article').first(), $('main').first(), $('#mw-content-text')].find((x) => x.length && x.text().trim().length > 300) || $('body');
     const text = root
       .text()
       .replace(/\s+/g, ' ')
       .trim();
-    return text.slice(0, maxChars);
+    return { text: text.slice(0, maxChars), title, image: /^https:\/\//.test(image) ? image : '' };
   } catch {
-    return ''; // strona zablokowala, przekroczyla czas albo padla - idziemy dalej
+    return empty; // strona zablokowala, przekroczyla czas albo padla - idziemy dalej
   } finally {
     clearTimeout(timeout);
   }
