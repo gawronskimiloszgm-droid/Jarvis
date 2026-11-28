@@ -27,3 +27,27 @@ test('gdy DuckDuckGo blokuje, wyniki z nastepnej wyszukiwarki', async () => {
     globalThis.fetch = real;
   }
 });
+
+test('DuckDuckGo zablokowany: Google przez Gemini, a smieci z Binga (wyniki innego zapytania) odrzucone', async () => {
+  const real = globalThis.fetch;
+  const asked = [];
+  const garbage = '<ol><li class="b_algo"><h2><a href="https://zhidao.baidu.com/q">金色的CMYK值是多少</a></h2><p>x</p></li><li class="b_algo"><h2><a href="https://www.transfermarkt.de/juve">Juventus Turin</a></h2><p>y</p></li></ol>';
+  globalThis.fetch = async (url) => {
+    asked.push(new URL(url).host);
+    if (url.includes('duckduckgo')) return { ok: true, status: 202, text: async () => '<html>anomaly</html>' };
+    return { ok: true, status: 200, text: async () => garbage };
+  };
+  try {
+    W._setGoogle(async () => []);
+    assert.deepEqual(await W.searchWeb('repliki ASG', 5), [], 'lepiej nic niz obce strony');
+    assert.ok(asked.includes('www.bing.com'));
+    W._setGoogle(async (q, limit) => [{ title: 'militaria.pl', url: 'https://militaria.pl/c/airsoft', snippet: `${q} w sklepie` }].slice(0, limit));
+    asked.length = 0;
+    assert.deepEqual((await W.searchWeb('repliki ASG pistolet', 5)).map((r) => r.url), ['https://militaria.pl/c/airsoft']);
+    assert.ok(!asked.includes('www.bing.com'), 'Bing niepotrzebny, gdy Google dal wyniki');
+    assert.equal(W.resultsMatch('repliki ASG', [{ title: 'Repliki ASG - sklep', snippet: '', url: 'https://a.pl' }]), true);
+  } finally {
+    globalThis.fetch = real;
+    W._setGoogle(null);
+  }
+});

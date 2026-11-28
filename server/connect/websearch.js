@@ -56,21 +56,94 @@ export function parseResults(engine, html, limit) {
   return out;
 }
 
-// DuckDuckGo bywa chwilowo zablokowany (strona "anomaly" zamiast wynikow), wiec kolejno: jego wersja
-// HTML, wersja lite, a na koncu Bing.
+// DuckDuckGo bywa zablokowany (strona "anomaly" zamiast wynikow), a Bing pytany bez przegladarki
+// potrafi oddac wyniki zupelnie innego zapytania (chinskie fora na "repliki ASG"). Kolejno: DuckDuckGo
+// HTML i lite, Google przez Gemini (oficjalnie, ten sam klucz), a Bing na koncu i tylko wtedy, gdy
+// wyniki naprawde zawieraja slowa zapytania.
 const ENGINES = [
   ['ddg', (q) => `https://html.duckduckgo.com/html/?q=${q}`],
   ['ddg-lite', (q) => `https://lite.duckduckgo.com/lite/?q=${q}`],
+  ['google', null],
   ['bing', (q) => `https://www.bing.com/search?q=${q}&setlang=pl`],
 ];
+
+const fold = (v) => String(v || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ł/g, 'l');
+/** Czy wyniki w ogole dotycza zapytania: polowa z nich ma choc jedno slowo zapytania (rdzen 4 liter). */
+export function resultsMatch(query, results) {
+  const words = fold(query).split(/[^a-z0-9]+/).filter((w) => w.length >= 3).map((w) => w.slice(0, 4));
+  if (!words.length || !results.length) return results.length > 0;
+  const hit = (r) => {
+    const f = ` ${fold(`${r.title} ${r.snippet} ${r.url}`).replace(/[^a-z0-9]+/g, ' ')}`;
+    return words.some((w) => f.includes(` ${w}`));
+  };
+  return results.filter(hit).length * 2 >= results.length;
+}
+
+// ---------- Google przez Gemini (narzedzie googleSearch) ----------
+let genai = null;
+let googleImpl = null;
+/** Do testow: podmiana wyszukiwania Google. */
+export const _setGoogle = (fn) => {
+  googleImpl = fn;
+};
+const googleCache = new Map(); // zapytanie -> { at, results }; oszczedza dzienny limit
+// Link Google prowadzi przez przekierowanie; na liscie zrodel lepszy prawdziwy adres.
+async function unredirect(uri) {
+  if (!/grounding-api-redirect/.test(uri)) return uri;
+  try {
+    const r = await fetch(uri, { redirect: 'manual', signal: AbortSignal.timeout(4000) });
+    return r.headers.get('location') || uri;
+  } catch {
+    return uri;
+  }
+}
+async function googleViaGemini(query, limit) {
+  if (!process.env.GEMINI_API_KEY) return [];
+  if (!genai) {
+    const { GoogleGenAI } = await import('@google/genai');
+    const { withModel } = await import('../core/geminiChain.js');
+    const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+    genai = (contents) => withModel((model) => ai.models.generateContent({ model, contents, config: { tools: [{ googleSearch: {} }] } }));
+  }
+  const r = await genai(`Wyszukaj w Google: ${query}
+Napisz w kilku zdaniach, co podaje kazde ze znalezionych zrodel.`);
+  const gm = r.candidates?.[0]?.groundingMetadata || {};
+  const chunks = (gm.groundingChunks || []).map((c) => c.web).filter((w) => w?.uri);
+  // Fragment odpowiedzi oparty na danym zrodle sluzy jako jego opis.
+  const notes = chunks.map(() => []);
+  for (const s of gm.groundingSupports || []) for (const i of s.groundingChunkIndices || []) if (notes[i] && s.segment?.text) notes[i].push(s.segment.text);
+  const picked = chunks.slice(0, limit);
+  const urls = await Promise.all(picked.map((w) => unredirect(w.uri)));
+  const out = [];
+  picked.forEach((w, i) => {
+    if (/^https?:\/\//.test(urls[i]) && !out.some((o) => o.url === urls[i])) out.push({ title: String(w.title || new URL(urls[i]).hostname), url: urls[i], snippet: notes[i].join(' ').slice(0, 400) });
+  });
+  return out;
+}
+async function google(query, limit) {
+  const key = `${limit}|${query}`;
+  const hit = googleCache.get(key);
+  if (hit && Date.now() - hit.at < 15 * 60000) return hit.results;
+  const results = await (googleImpl || googleViaGemini)(query, limit);
+  if (results.length) {
+    googleCache.set(key, { at: Date.now(), results });
+    if (googleCache.size > 200) googleCache.delete(googleCache.keys().next().value);
+  }
+  return results;
+}
 
 export async function searchWeb(query, limit = 6) {
   let lastErr = null;
   for (const [engine, url] of ENGINES) {
     try {
-      const res = await fetch(url(encodeURIComponent(query)), { headers: SEARCH_HEADERS, signal: AbortSignal.timeout(10000) });
-      if (!res.ok) throw new Error(`${engine} status ${res.status}`);
-      const results = parseResults(engine, await res.text(), limit);
+      let results;
+      if (engine === 'google') results = await google(query, limit);
+      else {
+        const res = await fetch(url(encodeURIComponent(query)), { headers: SEARCH_HEADERS, signal: AbortSignal.timeout(10000) });
+        if (!res.ok) throw new Error(`${engine} status ${res.status}`);
+        results = parseResults(engine, await res.text(), limit);
+        if (engine === 'bing' && !resultsMatch(query, results)) throw new Error('bing: wyniki innego zapytania');
+      }
       if (results.length) return results;
     } catch (e) {
       lastErr = e;

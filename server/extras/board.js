@@ -205,9 +205,11 @@ export async function research(topic, { onStep = () => {}, onPartial = () => {},
   const need = Math.max(1, Math.ceil(keys.length * 0.6));
   let imgsP = findImages(t);
   const byUrl = new Map();
+  let seen = 0; // ile wynikow w ogole przyszlo (takze nie na temat)
   // Na przemian z kazdego zapytania (rozne strony zamiast pieciu wynikow jednego), tylko trafne.
   const collect = async (queries) => {
     const lists = await Promise.all(queries.map((q) => search(q, 6).catch(() => [])));
+    seen += lists.reduce((n, l) => n + l.length, 0);
     for (let i = 0; i < 6; i++) {
       for (const l of lists) {
         const r = l[i];
@@ -235,6 +237,7 @@ export async function research(topic, { onStep = () => {}, onPartial = () => {},
     }
   }
   const found = [...byUrl.values()].slice(0, PAGES);
+  if (!found.length && !seen) throw new Error('Wyszukiwarki teraz nie odpowiadają (blokują zapytania). Spróbuj za chwilę.');
   if (!found.length) throw new Error(`Nie znalazłem stron na temat „${t}” (wyszukiwarka zwracała strony o czymś innym). Spróbuj nazwać temat inaczej.`);
 
   onStep(`Czytam ${pl(found.length, 'stronę', 'strony', 'stron')}`);
