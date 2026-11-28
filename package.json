@@ -1,6 +1,6 @@
 {
   "name": "jarvis",
-  "version": "0.35.5",
+  "version": "0.35.6",
   "description": "Osobisty asystent AI w stylu J.A.R.V.I.S.",
   "main": "server/index.js",
   "type": "module",

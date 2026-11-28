@@ -528,6 +528,7 @@
     };
     showStep();
     while (performance.now() - t0 < SCAN_MS) {
+      if (ov.abort) throw Object.assign(new Error('Przerwano skan.'), { switchTo: ov.abort });
       if (!S.vw) throw new Error('Kamera została wyłączona.');
       const res = await human.detect(ov.video);
       const faces = res.face || [];
@@ -652,7 +653,7 @@
   }
 
   // ---------- ekrany ----------
-  function passwordForm(ov, user) {
+  function passwordForm(ov, user, allowFace = false) {
     return new Promise((resolve) => {
       ov.setMode('password');
       ov.S.steps = [];
@@ -665,6 +666,14 @@
       const btns = document.createElement('div');
       btns.className = 'fl-btns';
       btns.innerHTML = '<button class="fl-btn" type="submit">ODBLOKUJ</button>';
+      if (allowFace) {
+        const fb = document.createElement('button');
+        fb.type = 'button';
+        fb.className = 'fl-btn ghost';
+        fb.textContent = 'Skanuj twarz';
+        fb.onclick = () => resolve({ switchTo: 'face' });
+        btns.append(fb);
+      }
       form.append(btns);
       ov.slot.append(form);
       const u = form.elements.u;
@@ -695,6 +704,8 @@
 
   async function faceUnlock(ov, device) {
     await visible();
+    ov.abort = null;
+    ov.buttons([['Użyj hasła', () => (ov.abort = 'password'), true]]);
     // Modele, wyzwanie od serwera i kamera rownolegle - skaner rusza, gdy wszystkie trzy gotowe.
     const camP = startCamera(ov);
     let stop = () => {};
@@ -703,6 +714,7 @@
     let ch;
     try {
       [human, ch] = await Promise.all([bootLines(ov), api('/api/lock/challenge', {}, device), camP]);
+      if (ov.abort) throw Object.assign(new Error('Przerwano skan.'), { switchTo: ov.abort });
     } catch (e) {
       await camP.then((s) => s()).catch(() => {});
       throw e;
@@ -711,6 +723,7 @@
     try {
       ov.setMode('scan');
       const got = await scanLoop(ov, human, { need: ch.steps, collect: 3 });
+      ov.buttons([]);
       ov.setMode('verify');
       ov.S.steps.forEach((s) => (s.state = 'ok'));
       ov.say('WERYFIKACJA TOŻSAMOŚCI', 'Porównuję odcisk twarzy');
@@ -748,15 +761,31 @@
     let device = localStorage.getItem('jarvis.token');
     const canFace = () => lock?.enrolled && device && !lock.faceBlocked && navigator.mediaDevices?.getUserMedia;
     let result = null;
-    // Twarz (gdy zarejestrowana i to urzadzenie juz logowalo sie haslem), w razie bledu ponow/haslo.
+    // Wybor na wejsciu: skan twarzy albo haslo (twarz tylko gdy zarejestrowana na tym urzadzeniu).
+    const choose = () =>
+      new Promise((r) => {
+        ov.setMode('boot');
+        ov.S.steps = [];
+        ov.S.readouts = {};
+        ov.say('IDENTYFIKACJA', 'Wybierz sposób logowania');
+        ov.buttons([['Skan twarzy', () => r('face')], ['Hasło', () => r('password')]]);
+      }).then((m) => (ov.buttons([]), m));
+    let mode = canFace() ? await choose() : 'password';
     while (!result) {
-      if (canFace()) {
+      if (mode === 'face' && canFace()) {
         try {
           const session = await faceUnlock(ov, device);
           await granted(ov);
           result = { session, device };
           break;
         } catch (err) {
+          ov.buttons([]);
+          if (err.switchTo) {
+            // Przycisk "Uzyj hasla" w trakcie skanu - bez odmowy i bez glosu.
+            mode = err.switchTo;
+            ov.setMode('boot');
+            continue;
+          }
           ov.setMode('denied');
           ov.S.flash = 1;
           voice('denied', 'err');
@@ -765,15 +794,19 @@
           window.JarvisFaceLock.lastDiag = err.diag || '';
           ov.S.diag = err.diag || '';
           if (err.status === 429) lock.faceBlocked = true;
-          const choice = await new Promise((r) => ov.buttons([...(err.status === 429 ? [] : [['Skanuj ponownie', () => r('retry')]]), ['Użyj hasła', () => r('password'), true]]));
+          const choice = await new Promise((r) => ov.buttons([...(err.status === 429 ? [] : [['Skanuj ponownie', () => r('face')]]), ['Użyj hasła', () => r('password'), true]]));
           ov.buttons([]);
-          if (choice === 'retry') {
-            ov.setMode('boot');
-            continue;
-          }
+          ov.setMode('boot');
+          mode = choice;
+          continue;
         }
       }
-      const pw = await passwordForm(ov, user);
+      const pw = await passwordForm(ov, user, canFace());
+      if (pw.switchTo) {
+        mode = pw.switchTo;
+        ov.slot.innerHTML = '';
+        continue;
+      }
       device = pw.device || device;
       if (pw.device) localStorage.setItem('jarvis.token', pw.device);
       await granted(ov, 'Witamy ponownie, sir.');
