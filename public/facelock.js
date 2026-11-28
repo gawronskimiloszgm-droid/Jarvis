@@ -25,6 +25,31 @@
     }
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // Glos Jarvisa (klon z probki jarvis_sample.wav, wygenerowany raz i dolaczony jako pliki):
+  // "Dostep przyznany. Witamy ponownie, sir." i "Odmowa dostepu." - graja od razu, bez serwera.
+  const VOICE = {};
+  function voiceLoad() {
+    for (const k of ['granted', 'denied']) {
+      if (VOICE[k]) continue;
+      const a = new Audio(`/sounds/lock-${k}.mp3`);
+      a.preload = 'auto';
+      a.volume = 1;
+      VOICE[k] = a;
+    }
+  }
+  function voice(kind, fallback) {
+    try {
+      voiceLoad();
+      Object.values(VOICE).forEach((a) => {
+        a.pause();
+        a.currentTime = 0;
+      });
+      VOICE[kind].play().catch(() => sfx(fallback));
+    } catch {
+      sfx(fallback);
+    }
+  }
   const median = (xs) => {
     if (!xs.length) return 0;
     const s = [...xs].sort((a, b) => a - b);
@@ -656,7 +681,7 @@
         } catch (err) {
           ov.setMode('denied');
           ov.S.flash = 1;
-          sfx('err');
+          voice('denied', 'err');
           ov.say('ODMOWA DOSTĘPU', err.message);
           p.value = '';
           setTimeout(() => {
@@ -703,19 +728,22 @@
     }
   }
 
-  async function granted(ov, text = 'Witaj ponownie, sir.') {
+  async function granted(ov, text = 'Witamy ponownie, sir.', withVoice = true) {
     ov.setMode('granted');
     ov.S.flash = 1;
     ov.S.progress = 1;
     ov.S.warn = '';
     ov.buttons([]);
-    sfx('ok');
+    if (withVoice) voice('granted', 'ok');
+    else sfx('ok');
     ov.say('DOSTĘP PRZYZNANY', text);
-    await sleep(1500);
+    // Napis zostaje, dopoki Jarvis nie powie calego zdania (ok. 3 s).
+    await sleep(withVoice ? 2600 : 1500);
   }
 
   /** Bramka przy wejsciu. lock: { required, device, enrolled, faceBlocked } z /api/health. */
   async function gate({ lock, user } = {}) {
+    voiceLoad();
     const ov = makeOverlay();
     let device = localStorage.getItem('jarvis.token');
     const canFace = () => lock?.enrolled && device && !lock.faceBlocked && navigator.mediaDevices?.getUserMedia;
@@ -731,7 +759,7 @@
         } catch (err) {
           ov.setMode('denied');
           ov.S.flash = 1;
-          sfx('err');
+          voice('denied', 'err');
           ov.say('ODMOWA DOSTĘPU', err.message || 'Nie rozpoznano twarzy.');
           if (err.diag) console.warn('[skaner]', err.diag);
           window.JarvisFaceLock.lastDiag = err.diag || '';
@@ -748,7 +776,7 @@
       const pw = await passwordForm(ov, user);
       device = pw.device || device;
       if (pw.device) localStorage.setItem('jarvis.token', pw.device);
-      await granted(ov, lock?.enrolled ? 'Witaj ponownie, sir.' : 'Hasło przyjęte.');
+      await granted(ov, 'Witamy ponownie, sir.');
       result = pw;
       // Pierwsze logowanie bez zarejestrowanej twarzy: od razu propozycja rejestracji.
       if (!lock?.enrolled && navigator.mediaDevices?.getUserMedia) {
@@ -784,7 +812,7 @@
       ov.say('ZAPISUJĘ ODCISK TWARZY', 'Na serwerze zostaje tylko odcisk, bez zdjęcia');
       const r = await api('/api/lock/enroll', { descriptors: got.descriptors, real: got.real, live: got.live }, session);
       ov.S.readouts['PRÓG ZGODNOŚCI'] = [`${Math.round(r.threshold * 100)}%`, 'ok'];
-      await granted(ov, `Twarz zarejestrowana (${r.samples} ujęć).`);
+      await granted(ov, `Twarz zarejestrowana (${r.samples} ujęć).`, false);
       return true;
     } catch (err) {
       ov.setMode('denied');
@@ -816,5 +844,5 @@
     /* brak localStorage */
   }
 
-  window.JarvisFaceLock = { gate, enroll, _scan: { median } };
+  window.JarvisFaceLock = { gate, enroll, _scan: { median }, _voice: VOICE };
 })();
