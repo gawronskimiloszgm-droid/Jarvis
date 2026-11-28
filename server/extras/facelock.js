@@ -2,8 +2,8 @@
 //
 // Przegladarka (biblioteka Human, modele faceres + antispoof + liveness) liczy "odcisk" twarzy
 // (wektor 1024 liczb) i sprawdza, czy przed kamera jest zywa osoba: modele antyspoofingu
-// (zdjecie, ekran telefonu) i zywosci, a do tego losowe polecenia od serwera (mrugniecie,
-// obrot glowy), ktorych zdjecie nie wykona. Porownanie z zarejestrowana twarza robi SERWER -
+// (zdjecie, ekran telefonu) i zywosci, a do tego polecenia od serwera (otwarcie ust i obrot
+// glowy w losowej kolejnosci), ktorych zdjecie nie wykona. Porownanie z zarejestrowana twarza robi SERWER -
 // przegladarka nie moze sama powiedziec "to on". Dopiero wtedy serwer wydaje token sesji.
 //
 // Odciski twarzy zostaja na serwerze (jak reszta pamieci), nigdy zdjecia.
@@ -23,7 +23,7 @@ const FLOOR = 0.52;
 const CEIL = 0.62;
 // Modele antispoof/liveness sa kapryszne (zywa twarz w slabym swietle potrafi miec 0.4, a zdjecie 0.54),
 // wiec odcinaja tylko oczywiste falszerstwa; przed zdjeciem chronia przede wszystkim polecenia
-// (mrugniecie + losowy ruch), ktorych zdjecie nie wykona.
+// (otwarcie ust i obrot glowy), ktorych zdjecie nie wykona.
 const LIVE_MIN = 0.25;
 const MAX_TEMPLATES = 24; // ujecia z rejestracji + nauczone z kolejnych wejsc
 const MAX_FAILS = 5; // potem twarz zablokowana na 15 min, zostaje haslo
@@ -127,10 +127,9 @@ const failCount = () => {
   return fails.length;
 };
 
-/** Losowe polecenia: zawsze mrugniecie i jedno z (obrot glowy, otwarcie ust), w losowej kolejnosci. */
+/** Polecenia: otwarcie ust i obrot glowy w losowej kolejnosci (mrugniecie z kamery bywalo niewykrywalne). */
 export function pickSteps(rnd = Math.random) {
-  const other = rnd() < 0.5 ? 'obrot' : 'usta';
-  return rnd() < 0.5 ? ['mrugnij', other] : [other, 'mrugnij'];
+  return rnd() < 0.5 ? ['usta', 'obrot'] : ['obrot', 'usta'];
 }
 
 export async function lockStatus(req) {

@@ -72,7 +72,7 @@ test('podobienstwo jak w Human: ta sama osoba wysoko, inna nisko; prog z probek 
   assert.equal(F.thresholdFor(0.95), 0.62);
   assert.equal(F.thresholdFor(0.6), 0.52);
   assert.equal(F.thresholdFor(0.8), 0.55);
-  for (let i = 0; i < 20; i++) assert.ok(F.pickSteps().includes('mrugnij'));
+  for (let i = 0; i < 20; i++) assert.deepEqual([...F.pickSteps()].sort(), ['obrot', 'usta']);
 });
 
 test('rejestracja i logowanie twarza: dobra twarz wchodzi, inna osoba, zdjecie i powtorka nie', async () => {

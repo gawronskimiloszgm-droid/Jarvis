@@ -2,8 +2,8 @@
 //
 // Rozpoznawanie: biblioteka Human (MIT, vladmandic) w przegladarce - wykrycie twarzy, siatka 468
 // punktow, "odcisk" twarzy (faceres) oraz dwa modele przeciw oszustwom: antispoof (zdjecie, ekran)
-// i liveness (zywa osoba). Do tego losowe polecenia od serwera (mrugnij + obroc glowe albo otworz
-// usta), ktorych zdjecie nie wykona. O tym, czy to wlasciciel, decyduje SERWER (porownanie odciskow
+// i liveness (zywa osoba). Do tego polecenia od serwera (otworz usta i obroc glowe, w losowej kolejnosci),
+// ktorych zdjecie nie wykona. O tym, czy to wlasciciel, decyduje SERWER (porownanie odciskow
 // z zarejestrowanymi); dopiero on wydaje token sesji.
 //
 // window.JarvisFaceLock.gate({ lock, user }) -> Promise<{ session, device }>
@@ -13,7 +13,7 @@
   const HUMAN_URL = `https://cdn.jsdelivr.net/npm/@vladmandic/human@${HUMAN_VER}/dist/human.esm.js`;
   const MODELS = `https://cdn.jsdelivr.net/npm/@vladmandic/human@${HUMAN_VER}/models/`;
   // Antyspoofing odcina tylko oczywiste falszerstwa (modele bywaja kapryszne); przed zdjeciem chronia
-  // polecenia: mrugniecie i losowy ruch.
+  // polecenia: otwarcie ust i obrot glowy (w losowej kolejnosci).
   const LIVE_MIN = 0.25;
   const SCAN_MS = 35000;
 
@@ -72,16 +72,6 @@
     }
     return humanP;
   }
-
-  // ---------- kontury siatki (indeksy MediaPipe) ----------
-  const OVAL = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109, 10];
-  const EYE_L = [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246, 33];
-  const EYE_R = [263, 249, 390, 373, 374, 380, 381, 382, 362, 398, 384, 385, 386, 387, 388, 466, 263];
-  const LIPS = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185, 61];
-  const BROW_L = [70, 63, 105, 66, 107];
-  const BROW_R = [336, 296, 334, 293, 300];
-  const NOSE = [168, 6, 197, 195, 5, 4, 1];
-  const CONTOURS = [OVAL, EYE_L, EYE_R, LIPS, BROW_L, BROW_R, NOSE];
 
   const STEP_TEXT = {
     mrugnij: ['MRUGNIJ', 'Mrugnij naturalnie, jeden raz'],
@@ -317,70 +307,23 @@
         S.beamY = sy;
       }
 
-      // Siatka twarzy: punkty zapalaja sie, gdy mija je promien; kontury jako linie.
+      // Na twarzy tylko celownik (bez siatki): narozniki doganiaja ramke twarzy w ~40 ms.
       const f = S.face;
       if (f && f.mesh?.length && S.vw) {
-        // Wygladzanie: punkty doganiaja wynik detekcji w ~40 ms, rysowane w kazdej klatce ekranu.
-        const target = f.mesh.map(([x, y]) => mapPt(x, y, g));
+        let ax = Infinity, bx2 = -Infinity, ay = Infinity, by2 = -Infinity;
+        for (const [px, py] of f.mesh) {
+          if (px < ax) ax = px;
+          if (px > bx2) bx2 = px;
+          if (py < ay) ay = py;
+          if (py > by2) by2 = py;
+        }
+        const pa = mapPt(ax, ay, g);
+        const pb = mapPt(bx2, by2, g);
+        const target = [Math.min(pa[0], pb[0]), Math.min(pa[1], pb[1]), Math.max(pa[0], pb[0]), Math.max(pa[1], pb[1])];
         const k = 1 - Math.exp(-dt * 30);
-        if (!S.smooth || S.smooth.length !== target.length) S.smooth = target.map((p) => [...p]);
-        else S.smooth.forEach((p, i) => {
-          p[0] += (target[i][0] - p[0]) * k;
-          p[1] += (target[i][1] - p[1]) * k;
-        });
-        const pts = S.smooth;
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(g.cx, g.cy, R, 0, Math.PI * 2);
-        ctx.clip();
-        ctx.globalCompositeOperation = 'lighter';
-        // Delikatna siatka trojkatow (jak hologram), potem wyrazne kontury.
-        const tri = S.tri;
-        if (tri?.length) {
-          ctx.beginPath();
-          for (let i = 0; i + 2 < tri.length; i += 3) {
-            const a = pts[tri[i]], b = pts[tri[i + 1]], c = pts[tri[i + 2]];
-            if (!a || !b || !c) continue;
-            ctx.moveTo(a[0], a[1]);
-            ctx.lineTo(b[0], b[1]);
-            ctx.lineTo(c[0], c[1]);
-          }
-          ctx.strokeStyle = C(0.13);
-          ctx.lineWidth = 0.6;
-          ctx.stroke();
-        }
-        ctx.shadowColor = C(1);
-        ctx.shadowBlur = 6;
-        CONTOURS.forEach((c) => {
-          ctx.beginPath();
-          c.forEach((idx, i) => {
-            const p = pts[idx];
-            if (!p) return;
-            if (i) ctx.lineTo(p[0], p[1]);
-            else ctx.moveTo(p[0], p[1]);
-          });
-          ctx.strokeStyle = C(0.75);
-          ctx.lineWidth = 1.2;
-          ctx.stroke();
-        });
-        ctx.shadowBlur = 0;
-        // Punkty zapalaja sie tylko tam, gdzie wlasnie przechodzi promien.
-        for (let i = 0; i < pts.length; i += 1) {
-          const [x, y] = pts[i];
-          const near = Math.max(0, 1 - Math.abs(y - (S.beamY || 0)) / 26);
-          if (near < 0.05) continue;
-          ctx.fillStyle = W(0.3 + near * 0.7);
-          ctx.fillRect(x - 0.8 - near, y - 0.8 - near, 1.6 + near * 2, 1.6 + near * 2);
-        }
-        ctx.restore();
-        // Celownik na twarzy (narozniki zbiegaja sie do ramki twarzy).
-        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-        for (const [x, y] of pts) {
-          if (x < x0) x0 = x;
-          if (x > x1) x1 = x;
-          if (y < y0) y0 = y;
-          if (y > y1) y1 = y;
-        }
+        if (!S.smooth || S.smooth.length !== 4) S.smooth = [...target];
+        else S.smooth.forEach((v, i) => (S.smooth[i] = v + (target[i] - v) * k));
+        const [x0, y0, x1, y1] = S.smooth;
         const pad = 10 + Math.sin(t * 5) * 3;
         const L = Math.min(26, (x1 - x0) * 0.2);
         ctx.strokeStyle = W(0.9);
@@ -543,7 +486,7 @@
     // Diagnostyka (pokazywana przy odmowie): ile klatek/s, jak nisko spadly oczy, jak daleko glowa, usta.
     const diag = { frames: 0, eyeMin: 1, yawMax: 0, mouthMax: 0 };
     const diagText = () =>
-      `klatki ${Math.round(diag.frames / ((performance.now() - t0) / 1000))}/s · oczy min ${Math.round(diag.eyeMin * 100)}% · obrót ${diag.yawMax}° · usta ${diag.mouthMax}% · antyspoof ${Math.round(median(reals) * 100)}% · żywość ${Math.round(median(lives) * 100)}% · ujęcia ${descs.length}`;
+      `klatki ${Math.round(diag.frames / ((performance.now() - t0) / 1000))}/s · obrót ${diag.yawMax}° · usta ${diag.mouthMax}% · antyspoof ${Math.round(median(reals) * 100)}% · żywość ${Math.round(median(lives) * 100)}% · ujęcia ${descs.length}`;
     const failWith = (msg) => Object.assign(new Error(msg), { diag: diagText() });
     S.steps = need.map((k) => ({ key: k, label: STEP_TEXT[k][0], state: 'now' }));
     const current = () => need.find((k) => !done.has(k));
@@ -628,7 +571,6 @@
         ANTYSPOOFING: [reals.length ? `${Math.round(realM * 100)}%` : '…', reals.length >= 3 ? (realM >= LIVE_MIN ? 'ok' : 'bad') : ''],
         'ŻYWOŚĆ': [lives.length ? `${Math.round(liveM * 100)}%` : '…', lives.length >= 3 ? (liveM >= LIVE_MIN ? 'ok' : 'bad') : ''],
         'KĄT': [`${Math.round((yaw * 180) / Math.PI)}° / ${Math.round((pitch * 180) / Math.PI)}°`],
-        OCZY: [`${Math.round((eo / (base || 1)) * 100)}%`, closed ? 'ok' : ''],
         UJĘCIA: [`${descs.length}/${collect}`, descs.length >= collect ? 'ok' : ''],
       };
       S.progress = (done.size + Math.min(1, descs.length / collect)) / (need.length + 1);
@@ -680,7 +622,6 @@
     });
     if (lastLine) lastLine[1] = true;
     ov.S.progress = 0;
-    ov.S.tri = human.faceTriangulation;
     ov.S.loading = [];
     return human;
   }
@@ -837,8 +778,8 @@
     sfx('wake');
     try {
       ov.setMode('scan');
-      // Jeden przebieg: mrugniecie i obrot glowy, 6 ujec na wprost i lekko z boku.
-      const got = await scanLoop(ov, human, { need: ['mrugnij', 'obrot'], collect: 6 });
+      // Jeden przebieg: otwarcie ust i obrot glowy, 6 ujec na wprost i lekko z boku.
+      const got = await scanLoop(ov, human, { need: ['usta', 'obrot'], collect: 6 });
       ov.setMode('verify');
       ov.say('ZAPISUJĘ ODCISK TWARZY', 'Na serwerze zostaje tylko odcisk, bez zdjęcia');
       const r = await api('/api/lock/enroll', { descriptors: got.descriptors, real: got.real, live: got.live }, session);
