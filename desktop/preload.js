@@ -25,4 +25,6 @@ contextBridge.exposeInMainWorld('jarvisDesktop', {
   launchInfo: ipcRenderer.sendSync('jarvis-launch-info'),
   // Poczatek i koniec rozmowy: wskaznik na ekranie, gdy okno jest schowane.
   setLiveState: (on) => ipcRenderer.send('jarvis-live-state', Boolean(on)),
+  // Blokada twarza: skaner potrzebuje widocznego okna (np. prawy Enter przy schowanym oknie).
+  windowCmd: (cmd) => ipcRenderer.send('jarvis-window', cmd === 'hide' ? 'hide' : 'show'),
 });

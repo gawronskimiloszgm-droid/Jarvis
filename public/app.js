@@ -10,8 +10,24 @@
 
 // ---------- Stan ----------
 
+// Blokada przy kazdym wejsciu: localStorage trzyma tylko klucz urzadzenia, a dostep daje sesja
+// (sessionStorage - znika po zamknieciu aplikacji) wydana po rozpoznaniu twarzy albo hasle.
+const sessionValid = (tok) => {
+  const exp = Number(String(tok || '').split('.')[1]);
+  return Boolean(tok) && String(tok).startsWith('session.') && exp > Date.now() + 60000;
+};
+const savedSession = (() => {
+  try {
+    const s = sessionStorage.getItem('jarvis.session');
+    return sessionValid(s) ? s : null;
+  } catch {
+    return null;
+  }
+})();
+
 const store = {
-  token: localStorage.getItem('jarvis.token') || null,
+  token: savedSession || localStorage.getItem('jarvis.token') || null,
+  locked: false,
   role: 'guest',
   audioLevel: 0,
   live: false,
@@ -612,6 +628,12 @@ function paletteCommands() {
     }
   );
   if (isOwner()) cmds.push({ label: 'E.D.I.T.H.', hint: 'ochrona', run: () => window.Edith?.open() });
+  if (isOwner() && window.JarvisFaceLock) {
+    cmds.push(
+      { label: 'Zarejestruj twarz', hint: 'logowanie twarzą', run: () => window.JarvisFaceLock.enroll(store.token).then(() => fetch('/api/lock/status', { headers: authHeaders() }).then((x) => x.json()).then((l) => window.__health && (window.__health.lock = l))) },
+      { label: 'Zablokuj teraz', hint: 'twarz albo hasło', run: () => lockNow('reka') }
+    );
+  }
   return cmds;
 }
 
@@ -3720,6 +3742,10 @@ function edithOpen() {
 
 async function liveStart() {
   if (edithOpen()) return;
+  if (store.locked) {
+    afterUnlockLive();
+    return;
+  }
   wakeStop();
   store.live = true;
   window.jarvisDesktop?.setLiveState?.(true);
@@ -4071,9 +4097,10 @@ async function doLogin(password, user) {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Blad logowania');
-    store.token = data.token;
     store.user = (user || '').trim();
     localStorage.setItem('jarvis.token', data.token);
+    if (data.session) setSession(data.session);
+    else store.token = data.token;
     if (store.user) localStorage.setItem('jarvis.user', store.user);
     applyRole('owner');
     $('#authVeil').hidden = true;
@@ -4090,9 +4117,79 @@ async function doLogin(password, user) {
 function doLogout() {
   store.token = null;
   localStorage.removeItem('jarvis.token');
+  try {
+    sessionStorage.removeItem('jarvis.session');
+  } catch {
+    /* brak */
+  }
   applyRole('guest');
   toast('Wylogowano - tryb goscia.', 'ok');
 }
+
+// ---------- Blokada: twarz albo haslo przy kazdym wejsciu ----------
+
+let unlocking = null;
+let sessionTimer = null;
+function setSession(session) {
+  store.token = session;
+  try {
+    sessionStorage.setItem('jarvis.session', session);
+  } catch {
+    /* tryb prywatny */
+  }
+  // Sesja wygasa po dobie: wtedy blokada wraca (ale nie w srodku rozmowy).
+  clearTimeout(sessionTimer);
+  const exp = Number(String(session).split('.')[1]);
+  if (exp) sessionTimer = setTimeout(() => lockNow('wygasla sesja'), Math.max(60000, exp - Date.now() - 60000));
+}
+
+/** Pokazuje bramke (twarz/haslo) i czeka na odblokowanie. Jedna bramka naraz. */
+function unlockApp() {
+  if (unlocking) return unlocking;
+  store.locked = true;
+  unlocking = (async () => {
+    try {
+      const r = await window.JarvisFaceLock.gate({ lock: window.__health?.lock || { required: true }, user: store.user });
+      if (r?.device) localStorage.setItem('jarvis.token', r.device);
+      setSession(r.session);
+      store.locked = false;
+      applyRole('owner');
+      // Stan blokady do nastepnego wejscia (np. twarz wlasnie zarejestrowana).
+      fetch('/api/lock/status', { headers: authHeaders() })
+        .then((x) => x.json())
+        .then((l) => window.__health && (window.__health.lock = l))
+        .catch(() => {});
+      return true;
+    } finally {
+      unlocking = null;
+    }
+  })();
+  return unlocking;
+}
+
+/** Ponowna blokada (powrot do aplikacji po dluzszej przerwie, koniec sesji). */
+function lockNow(reason) {
+  if (!window.__health?.lock?.required || !window.JarvisFaceLock || store.locked) return;
+  if (store.live) {
+    // W trakcie rozmowy nie przerywamy - blokada przy najblizszej okazji.
+    setTimeout(() => lockNow(reason), 60000);
+    return;
+  }
+  try {
+    sessionStorage.removeItem('jarvis.session');
+  } catch {
+    /* brak */
+  }
+  store.token = localStorage.getItem('jarvis.token');
+  unlockApp();
+}
+
+// Wejscie do aplikacji po co najmniej 5 minutach w tle (okno schowane, telefon w kieszeni) = nowe wejscie.
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') hiddenAt = Date.now();
+  else if (hiddenAt && Date.now() - hiddenAt > 5 * 60000 && store.role === 'owner') lockNow('powrot');
+});
 
 // ---------- Sekwencja startowa ----------
 
@@ -4283,6 +4380,26 @@ async function runBoot() {
 
 // ---------- Start ----------
 
+// Rozmowa zamowiona przy zablokowanej aplikacji: pokazujemy okno (skaner potrzebuje ekranu),
+// a po odblokowaniu rozmowa rusza sama; okno schowane wczesniej wraca do zasobnika.
+let liveAfterUnlock = false;
+async function afterUnlockLive() {
+  if (liveAfterUnlock) return;
+  liveAfterUnlock = true;
+  const wasHidden = document.visibilityState === 'hidden';
+  window.jarvisDesktop?.windowCmd?.('show');
+  try {
+    await (unlocking || unlockApp());
+    if (!store.locked) {
+      if (wasHidden) window.jarvisDesktop?.windowCmd?.('hide');
+      store.wantLive = true;
+      liveStart();
+    }
+  } finally {
+    liveAfterUnlock = false;
+  }
+}
+
 async function boot() {
   const bootDone = runBoot();
 
@@ -4299,6 +4416,8 @@ async function boot() {
     store.liveClonedVoiceDefault = Boolean(health.liveClonedVoiceDefault);
     window.__health = health;
     applyRole(health.role || 'guest');
+    // Zablokowane od razu, zeby slowo "Jarvis" ani prawy Enter nie zaczely rozmowy przed bramka.
+    if (health.lock?.required && health.role !== 'owner') store.locked = true;
     if (!health.authConfigured) {
       toast('Serwer nie ma ustawionego OWNER_PASSWORD - dziala tylko tryb goscia.', 'ok');
     }
@@ -4349,6 +4468,10 @@ async function boot() {
   setInterval(drawIdleCards, 30000);
   wakeStart();
 
+  const lock = window.__health?.lock;
+  if (store.role !== 'owner' && lock?.required && window.JarvisFaceLock) {
+    await unlockApp();
+  }
   if (store.role !== 'owner') {
     showAuth();
   } else {

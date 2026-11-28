@@ -251,7 +251,7 @@
       body.innerHTML = '';
       const out = el('div');
       const csv = button('POBIERZ HISTORIĘ (CSV)', 'ghost', async () => {
-        const r = await fetch('/api/fit/export.csv', { headers: { Authorization: `Bearer ${localStorage.getItem('jarvis.token') || ''}` } });
+        const r = await fetch('/api/fit/export.csv', { headers: { Authorization: `Bearer ${window.JarvisUI?.store?.token || ''}` } });
         if (!r.ok) throw new Error('Nie udało się pobrać.');
         const a = el('a');
         a.href = URL.createObjectURL(await r.blob());

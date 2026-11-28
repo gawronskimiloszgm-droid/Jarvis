@@ -104,7 +104,7 @@
           const refresh = async () => {
             if (!document.body.contains(body)) return clearInterval(camTimer);
             try {
-              const r = await fetch('/api/printer/snapshot', { headers: { Authorization: `Bearer ${localStorage.getItem('jarvis.token') || ''}` } });
+              const r = await fetch('/api/printer/snapshot', { headers: { Authorization: `Bearer ${window.JarvisUI?.store?.token || ''}` } });
               if (!r.ok) throw new Error();
               const old = cam.src;
               cam.src = URL.createObjectURL(await r.blob());

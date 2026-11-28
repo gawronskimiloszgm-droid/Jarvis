@@ -116,11 +116,12 @@ import {
 } from './home/sentinel.js';
 import { attachVoiceRelay, LIVE_CLONED_VOICE_REQUESTED } from './voice/voiceLive.js';
 import { keyStatus } from './core/keycheck.js';
-import { isAuthConfigured, verifyPassword, verifyUser, ownerUserName, issueToken, isOwnerToken, roleFromRequest, requireOwner } from './core/auth.js';
+import { isAuthConfigured, verifyPassword, verifyUser, ownerUserName, issueToken, isOwnerToken, roleFromRequest, requireOwner, issueSessionToken } from './core/auth.js';
 import { startUpkeep } from './core/upkeep.js';
 import { startTravelSchedulers } from './travel/scheduler.js';
 import edithRouter from './security/edith.js';
 import { extraRouters, SERVER_VERSION, MIN_DESKTOP_VERSION } from './extras/index.js';
+import facelock, { lockStatus } from './extras/facelock.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -223,6 +224,7 @@ app.use('/api/security-log', securityLogRoutes);
 app.use('/api/vacation', vacationModeRoutes);
 app.use('/api/login-watch', loginWatchRoutes);
 app.use(edithRouter);
+app.use(facelock);
 extraRouters.forEach((r) => app.use(r));
 
 // --- wizja / kamera ---
@@ -254,8 +256,10 @@ app.use('/api/entertainment', entertainmentRouter);
 app.use('/api/games', gamesRouter);
 app.use('/api/meta', metaRouter);
 
-app.get('/api/health', (req, res) => {
+app.get('/api/health', async (req, res) => {
+  const lock = await lockStatus(req).catch(() => null);
   res.json({
+    lock,
     status: 'online',
     version: SERVER_VERSION,
     minDesktopVersion: MIN_DESKTOP_VERSION,
@@ -302,7 +306,8 @@ app.post('/api/login', (req, res) => {
   loginIp.reset(req.ip);
   bus.publish('auth', 'owner.login', 'wlasciciel zalogowany', { level: 'ok' });
   recordLogin(req);
-  res.json({ token: issueToken(), role: 'owner' });
+  // token = klucz urzadzenia (30 dni), session = dostep teraz (blokada przy kazdym wejsciu)
+  res.json({ token: issueToken(), session: issueSessionToken(), role: 'owner' });
 });
 
 // --- Chat (streaming) ---

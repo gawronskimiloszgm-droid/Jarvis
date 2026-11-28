@@ -123,7 +123,7 @@
 
   // ---------- zdjecie ----------
   const authHeaders = () => {
-    const token = localStorage.getItem('jarvis.token');
+    const token = window.JarvisUI?.store?.token;
     return token ? { Authorization: `Bearer ${token}` } : {};
   };
   async function photoBlob(url) {

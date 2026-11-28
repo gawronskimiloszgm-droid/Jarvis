@@ -131,6 +131,10 @@ ipcMain.on('jarvis-launch-info', (e) => {
 });
 // Strona zglasza poczatek i koniec rozmowy: wskaznik "Jarvis slucha" na ekranie.
 ipcMain.on('jarvis-live-state', (e, on) => talkKey.setLive(Boolean(on)));
+ipcMain.on('jarvis-window', (e, cmd) => {
+  if (cmd === 'show') shell.showWindow();
+  else if (cmd === 'hide' && mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
+});
 
 function sendCommand(cmd) {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('jarvis-command', cmd);
