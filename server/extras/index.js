@@ -25,6 +25,7 @@ import kawa from './kawa.js';
 import earth from './earth.js';
 import night from './night.js';
 import holodesk from './holodesk.js';
+import board from './board.js';
 import printq from './printq.js';
 import suggest from './suggest.js';
 import graphmem from './graphmem.js';
@@ -33,5 +34,5 @@ import backupplus from './backupplus.js';
 import studio from './studio.js';
 import bundle from './bundle.js';
 
-export const extraRouters = [fitness, hevy, kawa, earth, night, holodesk, printq, system, documents, audit, agent, approvals, textops, voiceux, macros, mailtriage, insights, remote, profiles, music, greeting, visionplus, agentlearn, life, suggest, graphmem, phonecam, backupplus, studio, bundle];
+export const extraRouters = [fitness, hevy, kawa, earth, night, holodesk, board, printq, system, documents, audit, agent, approvals, textops, voiceux, macros, mailtriage, insights, remote, profiles, music, greeting, visionplus, agentlearn, life, suggest, graphmem, phonecam, backupplus, studio, bundle];
 export { SERVER_VERSION, MIN_DESKTOP_VERSION };

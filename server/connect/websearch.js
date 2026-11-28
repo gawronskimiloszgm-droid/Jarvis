@@ -12,35 +12,78 @@ if (!globalThis.File) globalThis.File = File;
 
 const cheerio = await import('cheerio');
 
-export async function searchWeb(query, limit = 6) {
-  const res = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36',
-    },
-  });
-  if (!res.ok) throw new Error(`DuckDuckGo status ${res.status}`);
-  const html = await res.text();
+const SEARCH_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36',
+  'Accept-Language': 'pl-PL,pl;q=0.9,en;q=0.8',
+};
+// Linki przekierowan wyszukiwarek na prawdziwe adresy.
+const ddgTarget = (href) => {
+  const m = String(href || '').match(/uddg=([^&]+)/);
+  return m ? decodeURIComponent(m[1]) : href;
+};
+export function bingTarget(href) {
+  const m = String(href || '').match(/[?&]u=a1([^&]+)/);
+  if (!m) return href;
+  try {
+    return Buffer.from(m[1].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+  } catch {
+    return href;
+  }
+}
+
+/** Wyniki z HTML wyszukiwarki: { title, url, snippet }, tylko adresy http(s). */
+export function parseResults(engine, html, limit) {
   const $ = cheerio.load(html);
+  const out = [];
+  const push = (title, url, snippet) => {
+    if (out.length < limit && title && /^https?:\/\//.test(url || '')) out.push({ title, url, snippet });
+  };
+  if (engine === 'ddg') {
+    $('.result.web-result').each((i, el) => {
+      const link = $(el).find('.result__a').first();
+      push(link.text().trim(), ddgTarget(link.attr('href')), $(el).find('.result__snippet').first().text().trim());
+    });
+  } else if (engine === 'ddg-lite') {
+    $('a.result-link').each((i, el) => {
+      const href = ddgTarget($(el).attr('href'));
+      push($(el).text().trim(), href.startsWith('//') ? `https:${href}` : href, $(el).closest('tr').nextAll('tr').first().find('.result-snippet').text().trim());
+    });
+  } else if (engine === 'bing') {
+    $('li.b_algo').each((i, el) => {
+      push($(el).find('h2').first().text().trim(), bingTarget($(el).find('h2 a').attr('href')), $(el).find('.b_caption p, p').first().text().trim());
+    });
+  }
+  return out;
+}
 
-  const results = [];
-  $('.result.web-result').each((i, el) => {
-    if (results.length >= limit) return;
-    const link = $(el).find('.result__a').first();
-    const title = link.text().trim();
-    let href = link.attr('href') || '';
-    const match = href.match(/uddg=([^&]+)/);
-    if (match) href = decodeURIComponent(match[1]);
-    const snippet = $(el).find('.result__snippet').first().text().trim();
-    if (title && href) results.push({ title, url: href, snippet });
-  });
+// DuckDuckGo bywa chwilowo zablokowany (strona "anomaly" zamiast wynikow), wiec kolejno: jego wersja
+// HTML, wersja lite, a na koncu Bing.
+const ENGINES = [
+  ['ddg', (q) => `https://html.duckduckgo.com/html/?q=${q}`],
+  ['ddg-lite', (q) => `https://lite.duckduckgo.com/lite/?q=${q}`],
+  ['bing', (q) => `https://www.bing.com/search?q=${q}&setlang=pl`],
+];
 
-  return results;
+export async function searchWeb(query, limit = 6) {
+  let lastErr = null;
+  for (const [engine, url] of ENGINES) {
+    try {
+      const res = await fetch(url(encodeURIComponent(query)), { headers: SEARCH_HEADERS, signal: AbortSignal.timeout(10000) });
+      if (!res.ok) throw new Error(`${engine} status ${res.status}`);
+      const results = parseResults(engine, await res.text(), limit);
+      if (results.length) return results;
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  if (lastErr) console.warn('Wyszukiwanie: wszystkie wyszukiwarki zawiodly:', lastErr.message);
+  return [];
 }
 
 // Pobiera i oczyszcza tresc strony, zeby model mial z czego ODPOWIEDZIEC,
 // a nie tylko odeslac do listy linkow. To roznica miedzy "zobacz na
 // ekranie" (bezuzyteczne z brudnymi rekami) a konkretna odpowiedzia.
-async function fetchPageText(url, maxChars = 3000) {
+export async function fetchPageText(url, maxChars = 3000) {
   const ctrl = new AbortController();
   const timeout = setTimeout(() => ctrl.abort(), 6000);
   try {
