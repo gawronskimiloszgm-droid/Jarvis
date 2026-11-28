@@ -95,7 +95,8 @@
     if (foot.childNodes.length) c.append(foot);
     c.addEventListener('click', (e) => {
       e.stopPropagation();
-      setFocus(focus === i + 1 ? 0 : i + 1);
+      const n = Number(c.dataset.i); // numer po ewentualnym dolozeniu kart
+      setFocus(focus === n ? 0 : n);
     });
     return c;
   }
@@ -139,19 +140,34 @@
     });
   }
 
+  const keyOf = (c) => `${c.typ}|${c.tytul || ''}|${c.url || ''}`;
+
+  /** Rysuje tablice; przy kolejnej wersji tej samej (wyniki czesciowe) zostawia karty, ktore juz sa, i dokleja nowe. */
   function renderBoard(b) {
+    const merge = board && board.id === b.id;
     board = b;
-    focus = 0;
+    if (!merge) focus = 0;
     const stage = root.querySelector('.rb-stage');
-    stage.innerHTML = '';
+    const old = new Map(merge ? [...stage.querySelectorAll('.rb-card')].map((n) => [n.dataset.key, n]) : []);
+    if (!merge) stage.innerHTML = '';
     root.querySelector('.rb-loading').hidden = true;
     root.querySelector('.rb-title-main').textContent = b.tytul;
     root.querySelector('.rb-src-btn').textContent = `ŹRÓDŁA (${b.zrodla.length})`;
+    let fresh = 0;
     b.karty.forEach((c, i) => {
-      const node = cardEl(c, i);
-      node.style.animationDelay = `${i * 0.09}s`;
-      stage.appendChild(node);
+      let node = old.get(keyOf(c));
+      if (node) {
+        node.dataset.i = String(i + 1);
+        node.querySelector('.rb-tag').textContent = `${String(i + 1).padStart(2, '0')} · ${TYPE[c.typ] || ''}`;
+        old.delete(keyOf(c));
+      } else {
+        node = cardEl(c, i);
+        node.dataset.key = keyOf(c);
+        node.style.animationDelay = `${fresh++ * 0.09}s`;
+      }
+      stage.appendChild(node); // kolejnosc z nowej wersji
     });
+    old.forEach((n) => n.remove());
     const sum = root.querySelector('.rb-summary');
     sum.innerHTML = '';
     sum.append(el('div', 'rb-tag', 'WNIOSKI'), el('div', null, b.streszczenie));
@@ -160,7 +176,7 @@
       for (const w of b.wnioski) ul.appendChild(el('li', null, w));
       sum.append(ul);
     }
-    sum.hidden = false;
+    sum.hidden = !b.streszczenie;
     requestAnimationFrame(() => {
       layout();
       stage.classList.add('rb-in');
@@ -188,7 +204,7 @@
     root = el('div', 'rb-root');
     const head = el('div', 'rb-head');
     const left = el('div');
-    left.append(el('div', 'rb-brand', 'J.A.R.V.I.S. · ANALIZA'), el('div', 'rb-title-main', ''));
+    left.append(el('div', 'rb-brand', 'J.A.R.V.I.S. · ANALIZA'), el('div', 'rb-title-main', ''), el('div', 'rb-status', ''));
     const right = el('div', 'rb-actions');
     const srcBtn = el('button', 'rb-btn rb-src-btn', 'ŹRÓDŁA');
     const close = el('button', 'rb-btn rb-x', '✕');
@@ -268,18 +284,27 @@
         last = r.krok;
         stepEl.textContent = `${r.krok}…`;
       }
+      const status = root.querySelector('.rb-status');
+      // Wyniki czesciowe: pierwsza polowa kart od razu, reszta dolatuje.
+      if (r.status === 'praca' && r.board && r.board.karty.length !== (board?.karty.length || 0)) {
+        renderBoard(r.board);
+        status.textContent = 'uzupełniam tablicę';
+      }
       if (r.status === 'gotowe') {
         clearInterval(poll);
+        status.textContent = '';
         renderBoard(r.board);
         if (UI.isLive?.()) {
           UI.liveSend({ type: 'react', text: `Tablica badawcza "${r.board.tytul}" jest na ekranie. Streszczenie: ${r.board.streszczenie}\nKarty:\n${describe(r.board)}\nOmow najwazniejsze wyniki krotko, po kolei (3-5 kart). Przed kazda karta wywolaj tablica_karta z jej numerem; na koniec tablica_karta 0. Niepotwierdzone liczby nazwij niepotwierdzonymi.` });
         }
       } else if (r.status === 'blad') {
         clearInterval(poll);
+        root.querySelector('.rb-loading').hidden = false;
+        root.querySelector('.rb-status').textContent = '';
         stepEl.textContent = `Analiza przerwana: ${r.error}`;
         if (UI.isLive?.()) UI.liveSend({ type: 'react', text: `Badanie nie wyszlo: ${r.error}. Powiedz to krotko.` });
       }
-    }, 1500);
+    }, 1000);
   }
 
   async function openSaved(id) {
@@ -301,6 +326,8 @@
     .rb-brand{font:600 11px monospace;letter-spacing:4px;color:#33e0ff}
     .rb-title-main{font:600 22px system-ui;letter-spacing:.5px;margin-top:4px;text-shadow:0 0 18px rgba(51,224,255,.5)}
     .rb-actions{display:flex;gap:8px}
+    .rb-status{font:11px monospace;letter-spacing:2px;color:#7fd8f0;margin-top:4px;min-height:14px}
+    .rb-status:not(:empty)::before{content:'◌ ';display:inline-block;animation:rbspin 1.2s linear infinite}
     .rb-btn{background:rgba(4,30,46,.8);border:1px solid rgba(51,224,255,.6);color:#bff3ff;font:600 11px monospace;letter-spacing:2px;padding:8px 12px;border-radius:4px;cursor:pointer}
     .rb-x{border-color:rgba(255,107,107,.6);color:#ff9b9b}
     .rb-loading{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;pointer-events:none}

@@ -34,24 +34,42 @@ test('karty: potwierdzone i niepotwierdzone liczby, odrzucone puste i bledne', (
   assert.equal(cards[3].zrodlo, undefined, 'zrodlo spoza zakresu usuniete');
 });
 
-test('badanie: plan, wyszukiwanie, czytanie, karty, zdjecia miedzy kartami, kroki na ekranie', async () => {
+const DEPS = (over = {}) => ({
+  generate: async (prompt, schema) => (schema === B.DATA_SCHEMA
+    ? { karty: [{ typ: 'wykres', tytul: 'Udzialy', jednostka: '%', zrodlo: 1, slupki: [{ etykieta: 'Quest 3', wartosc: 25.1 }, { etykieta: 'Index', wartosc: 9.8 }] }, { typ: 'liczba', tytul: 'Gry', liczba: '100+', wartosc_liczbowa: 100, zrodlo: 1 }, { typ: 'teza', tytul: 'Nie ta polowa', tekst: 'x', zrodlo: 1 }] }
+    : { tytul: 'Gogle VR', streszczenie: 'Quest prowadzi.', wnioski: ['Quest 3 na czele'], karty: [{ typ: 'teza', tytul: 'Wniosek', tekst: 'Rynek rosnie.', zrodlo: 2 }] }),
+  searchWeb: async () => [{ title: 'Ankieta', url: 'https://a.pl/x', snippet: 's' }, { title: 'News', url: 'https://b.pl/y', snippet: 's' }],
+  fetchPageText: async (url) => SOURCES.find((s) => s.url === url).text.padEnd(400, ' .'),
+  images: async () => [{ url: 'https://img.pl/1.jpg', title: 'Quest 3' }],
+  ...over,
+});
+
+test('badanie: zapytania bez modelu, dwie rownolegle polowy (dane i wnioski), zdjecia miedzy kartami, wynik czesciowy', async () => {
+  assert.deepEqual(B.queriesFor('gogle VR', 2026), ['gogle VR', 'gogle VR statystyki dane', 'gogle VR 2026']);
+  assert.deepEqual(B.queriesFor('rynek VR 2025', 2026)[2], 'rynek VR 2025 najnowsze wiadomości');
   const steps = [];
-  const board = await B.research('gogle VR', {
-    onStep: (s) => steps.push(s),
-    deps: {
-      generate: async (prompt, schema) => (schema.required.includes('zapytania')
-        ? { zapytania: ['udzial gogli VR steam', 'sprzedaz VR 2026'], obraz: 'vr headset' }
-        : { tytul: 'Gogle VR', streszczenie: 'Quest prowadzi.', wnioski: ['Quest 3 na czele'], karty: [{ typ: 'wykres', tytul: 'Udzialy', jednostka: '%', zrodlo: 1, slupki: [{ etykieta: 'Quest 3', wartosc: 25.1 }, { etykieta: 'Index', wartosc: 9.8 }] }, { typ: 'teza', tytul: 'Wniosek', tekst: 'Rynek rosnie.', zrodlo: 2 }, { typ: 'liczba', tytul: 'Gry', liczba: '100+', wartosc_liczbowa: 100, zrodlo: 1 }] }),
-      searchWeb: async (q) => [{ title: 'Ankieta', url: 'https://a.pl/x', snippet: 's' }, { title: 'News', url: 'https://b.pl/y', snippet: 's' }],
-      fetchPageText: async (url) => SOURCES.find((s) => s.url === url).text.padEnd(400, ' .'),
-      images: async () => [{ url: 'https://img.pl/1.jpg', title: 'Quest 3' }],
-    },
-  });
-  assert.deepEqual(steps, ['Planuję wyszukiwanie', 'Szukam w sieci (3 zapytania)', 'Czytam 2 strony', 'Układam wyniki w karty']);
+  const partials = [];
+  const board = await B.research('gogle VR', { onStep: (s) => steps.push(s), onPartial: (b) => partials.push(b.karty.length), deps: DEPS() });
+  assert.deepEqual(steps, ['Szukam w sieci (3 zapytania)', 'Czytam 2 strony', 'Układam wyniki w karty']);
+  assert.equal(board.tytul, 'Gogle VR');
   assert.equal(board.zrodla.length, 2);
-  assert.deepEqual(board.karty.map((c) => c.typ), ['wykres', 'teza', 'obraz', 'liczba']);
+  assert.deepEqual(board.karty.map((c) => c.typ), ['wykres', 'liczba', 'obraz', 'teza'], 'teza z polowy danych odrzucona');
   assert.equal(board.karty[0].potwierdzone, true);
+  assert.ok(partials.length >= 1, 'wynik czesciowy przed calym');
   await assert.rejects(B.research('', {}), /Podaj temat/);
+});
+
+test('limit czasu: zawieszona polowa nie blokuje tablicy; wolna strona odpada', async () => {
+  const t0 = Date.now();
+  const board = await B.research('gogle VR', {
+    deps: DEPS({
+      genMs: 300,
+      generate: async (prompt, schema) => (schema === B.DATA_SCHEMA ? new Promise(() => {}) : { tytul: 'T', streszczenie: 'S', karty: [{ typ: 'teza', tytul: 'W', tekst: 'Rynek rosnie.', zrodlo: 1 }] }),
+    }),
+  });
+  assert.ok(Date.now() - t0 < 3000, `trwalo ${Date.now() - t0} ms`);
+  assert.deepEqual(board.karty.filter((c) => c.typ !== 'obraz').map((c) => c.tytul), ['W']);
+  await assert.rejects(B.research('gogle VR', { deps: DEPS({ genMs: 200, generate: () => new Promise(() => {}) }) }), /nie zdążył/);
 });
 
 test('narzedzia glosowe', async () => {
